@@ -99,6 +99,22 @@ function stock(code) {
     revenue.push([iso(d).slice(0, 7), Math.round(rev), +(((rev - prevRev) / prevRev) * 100).toFixed(2), +((r() - 0.35) * 60).toFixed(2), +((r() - 0.35) * 40).toFixed(2), null]);
   }
   scenario(code, rows);
+  // 財報（單季、千元）：近 24 季
+  const fin = [];
+  if (!etf) {
+    const lastQ = Math.floor(now.getMonth() / 3) - (now.getMonth() % 3 === 0 && now.getDate() < 15 ? 1 : 0);
+    let qy = now.getFullYear(), qq = lastQ;
+    if (qq <= 0) { qy--; qq += 4; }
+    let qrev = rev * 3 * 0.7, gm = 0.3 + r() * 0.25;
+    const list = [];
+    for (let k = 0; k < 24; k++) { list.unshift([qy, qq]); qq--; if (!qq) { qq = 4; qy--; } }
+    for (const [y, q] of list) {
+      qrev *= 1 + (r() - 0.42) * 0.12; gm = Math.min(0.75, Math.max(0.08, gm + (r() - 0.48) * 0.03));
+      const om = gm - 0.08 - r() * 0.05, nm = om * (0.8 + r() * 0.15);
+      const ni = qrev * nm;
+      fin.push([`${y}Q${q}`, Math.round(qrev), Math.round(qrev * gm), Math.round(qrev * om), Math.round(ni), +((ni * 1000) / s[5]).toFixed(2)]);
+    }
+  }
   // 除權息：季配／半年配／年配，殖利率約 2%～6%
   const per = { '2330': 63, '0056': 63, '00878': 63, '0050': 126, '006208': 126 }[code] || 250;
   const yld = etf ? (code === '0050' || code === '006208' ? 0.025 : 0.06) : 0.015 + r() * 0.03;
@@ -113,6 +129,7 @@ function stock(code) {
     rows: etf ? rows.map((x) => x) : rows,
     holding: { cols: ['d', 'holders', 'big400', 'big1000', 'small50'], weeks: etf ? [] : weeks, levels: etf ? {} : levels, labels: LABELS },
     revenue: { cols: ['ym', 'rev', 'mom', 'yoy', 'cum_yoy', 'note'], rows: etf ? [] : revenue },
+    fin: { cols: ['yq', 'rev', 'gp', 'op', 'ni', 'eps'], unit: '千元', rows: fin },
   });
 }
 

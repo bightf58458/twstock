@@ -34,6 +34,9 @@ def fake_get_json(url, params=None, **k):
 
 
 def fake_post_text(url, data=None, **k):
+    if "t163sb04" in url:
+        from tests.fixtures import FIN_HTML
+        return FIN_HTML(data["year"], data["season"], data["TYPEK"])
     if "t05st02" in url:
         return ANN_HTML
     if "t100sb02" in url:
@@ -219,3 +222,23 @@ def test_dividends(tmp_path):
     assert get("00713", "2026-12-21") is None  # 待公告
     update.update_dividends()  # 再跑一次不會出錯、預告不覆蓋結果
     assert get("2330", "2024-12-12")["src"] == "twse"
+
+
+def test_financials(monkeypatch, tmp_path):
+    errs = update.run(days=2, tdcc_seconds=30)
+    assert not errs, errs
+    g = lambda q: db.one("SELECT * FROM fin WHERE code='2330' AND y=2026 AND q=?", (q,))  # noqa: E731
+    assert g(1)["eps"] == 22.08 and g(2)["rev"] == 2404483690 and g(3)["gp"] == 2470000000
+    b = db.one("SELECT * FROM fin WHERE code='2881' AND y=2026 AND q=1")
+    assert b["rev"] == 15000 and b["gp"] is None and b["ni"] == -1200
+    assert db.fetched_at("fin:twse:2026Q3") and db.fetched_at("fin:tpex:2019Q1")
+    # 公告期限 +10 天後抓過的季別視為完整，不再重抓；同一天也不重抓
+    calls = []
+    monkeypatch.setattr(update.financials, "season", lambda *a: calls.append(a) or {})
+    update.update_financials()
+    assert calls == []
+    export.export(tmp_path)
+    s = json.loads((tmp_path / "data/stock/2330.json").read_text())
+    rows = {r[0]: r for r in s["fin"]["rows"]}
+    assert rows["2026Q1"][5] == 22.08 and rows["2026Q2"][5] == 27.25 and rows["2026Q2"][1] == 2404483690 - 1134103440
+    assert "2026Q4" not in rows

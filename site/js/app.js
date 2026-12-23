@@ -12,7 +12,7 @@ import { DEFAULT_CFG, activeList, compute, holdings } from './portfolio.js';
 const $ = (s, el = document) => el.querySelector(s);
 let view = $('#view');
 // 網站版本（每次改版時更新）
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 let cleanup = [];
 const LWC = window.LightweightCharts;
 
@@ -556,20 +556,26 @@ function renderFund(s, body) {
   const pes = R.map((r) => r.pe).filter((x) => x > 0).sort((x, y) => x - y);
   const pctile = a.pe > 0 && pes.length ? Math.round((pes.filter((x) => x <= a.pe).length / pes.length) * 100) : null;
   const lastRev = rev.at(-1);
+  const F = s._fin || [];
+  const ttm = F.length >= 4 && F.slice(-4).every((x) => x.eps != null) ? F.slice(-4).reduce((t, x) => t + x.eps, 0) : null;
   body.innerHTML = `<section class="card"><div class="card-h"><h3>估值</h3><small class="muted">${esc(a.date || '')}</small></div>
       <div class="stats">
         <div class="stat"><small>本益比</small><b>${a.pe ? fmtNum(a.pe, 2) : '-'}</b>${pctile != null ? `<div class="kv"><span>位於近 ${Math.round(R.length / 250 * 10) / 10} 年 <b>${pctile}%</b> 分位</span></div>` : ''}</div>
         <div class="stat"><small>股價淨值比</small><b>${a.pb ? fmtNum(a.pb, 2) : '-'}</b></div>
         <div class="stat"><small>殖利率</small><b>${a.dy != null ? a.dy + '%' : '-'}</b></div>
-        <div class="stat"><small>近四季 EPS（推估）</small><b>${a.pe > 0 ? fmtNum(a.close / a.pe, 2) : '-'}</b><div class="kv"><span>收盤 ÷ 本益比</span></div></div>
+        ${ttm != null ? `<div class="stat"><small>近四季 EPS</small><b class="${cls(ttm)}">${fmtNum(ttm, 2)}</b><div class="kv"><span>${esc(F.at(-4).yq)}～${esc(F.at(-1).yq)} 財報</span></div></div>`
+          : `<div class="stat"><small>近四季 EPS（推估）</small><b>${a.pe > 0 ? fmtNum(a.close / a.pe, 2) : '-'}</b><div class="kv"><span>收盤 ÷ 本益比</span></div></div>`}
         ${lastRev ? `<div class="stat"><small>${esc(lastRev.ym)} 營收</small><b>${fmtNum(lastRev.rev / 1e5, 2)} 億</b><div class="kv"><span>年增 <b class="${cls(lastRev.yoy)}">${pctTxt(lastRev.yoy)}</b></span><span>累計年增 <b class="${cls(lastRev.cum_yoy)}">${pctTxt(lastRev.cum_yoy)}</b></span></div></div>` : ''}
       </div></section>
+    ${finHTML(F)}
+    ${divPolicyHTML(s, F)}
     <section class="card"><div class="card-h"><h3>本益比河流圖</h3><small class="muted">以每日本益比反推近四季 EPS，乘上不同倍數</small></div><div class="legend" id="river-legend"></div><div class="chart chart-fund" id="river"></div></section>
     <section class="card"><div class="card-h"><h3>月營收</h3><small class="muted">柱：營收（億）・線：年增率%</small></div><div class="chart chart-fund" id="rev-chart"></div>
       <div class="scroll"><table class="tbl"><thead><tr><th>年月</th><th>營收(億)</th><th>月增</th><th>年增</th><th>累計年增</th></tr></thead><tbody>
       ${[...rev].reverse().slice(0, 13).map((r) => `<tr><td>${esc(r.ym)}</td><td>${fmtNum(r.rev / 1e5, 2)}</td>${td(r.mom, (v) => v.toFixed(2) + '%')}${td(r.yoy, (v) => v.toFixed(2) + '%')}${td(r.cum_yoy, (v) => v.toFixed(2) + '%')}</tr>`).join('') || '<tr><td colspan="5" class="muted">尚無月營收資料（ETF 無營收）</td></tr>'}</tbody></table></div>
       ${lastRev?.note ? `<p class="muted pad-s">公司說明：${esc(lastRev.note)}</p>` : ''}</section>`;
 
+  drawFin(F);
   // 河流圖
   const pts = R.filter((r) => r.pe > 0);
   if (pts.length > 20) {
@@ -606,6 +612,88 @@ function renderFund(s, body) {
     ch.applyOptions({ localization: { locale: 'zh-TW', dateFormat: 'yyyy/MM' } });
     ch.timeScale().fitContent();
   } else $('#rev-chart').remove();
+}
+
+// ---- 財報（單季）與股利政策 ----
+const pctOf = (x, base) => (x != null && base ? (x / base) * 100 : null);
+const pctCell = (v) => `<td>${v == null ? '-' : v.toFixed(2) + '%'}</td>`;
+// 年度 EPS：四季都有才加總
+function annualEPS(F) {
+  const y = {};
+  for (const x of F) if (x.eps != null) (y[x.yq.slice(0, 4)] ??= []).push(x.eps);
+  return Object.fromEntries(Object.entries(y).filter(([, a]) => a.length === 4).map(([k, a]) => [k, a.reduce((t, v) => t + v, 0)]));
+}
+
+function finHTML(F) {
+  if (!F.length) return '<section class="card"><div class="card-h"><h3>財務報表</h3></div><div class="muted pad">尚無財報資料（ETF 無財報；新上市公司或資料尚在補抓中）</div></section>';
+  const byYQ = new Map(F.map((x) => [x.yq, x]));
+  const prevY = (x) => byYQ.get(`${+x.yq.slice(0, 4) - 1}${x.yq.slice(4)}`);
+  const last = F.at(-1), ly = prevY(last);
+  const m = (x, k) => pctOf(x?.[k], x?.rev);
+  const dd = (a, b, f = (v) => v.toFixed(2)) => (a == null || b == null ? '' : `<span>去年同期 <b class="${cls(a - b)}">${fmtSigned(a - b, f)}</b>${f === fmtVol ? '' : ' 百分點'}</span>`);
+  const ann = annualEPS(F);
+  const years = Object.keys(ann).sort().reverse().slice(0, 5);
+  return `<section class="card"><div class="card-h"><h3>財務報表（單季）</h3><small class="muted">來源：公開資訊觀測站綜合損益表；單季由累計數換算</small></div>
+    <div class="stats">
+      <div class="stat"><small>${esc(last.yq)} EPS</small><b class="${cls(last.eps)}">${last.eps == null ? '-' : fmtNum(last.eps, 2)}</b><div class="kv">${ly?.eps != null && last.eps != null ? `<span>去年同期 ${fmtNum(ly.eps, 2)}，<b class="${cls(last.eps - ly.eps)}">${ly.eps > 0 ? pctTxt(((last.eps - ly.eps) / ly.eps) * 100) : fmtSigned(last.eps - ly.eps, (v) => v.toFixed(2))}</b></span>` : ''}</div></div>
+      <div class="stat"><small>毛利率</small><b>${m(last, 'gp') == null ? '-' : m(last, 'gp').toFixed(2) + '%'}</b><div class="kv">${dd(m(last, 'gp'), m(ly, 'gp'))}</div></div>
+      <div class="stat"><small>營業利益率</small><b>${m(last, 'op') == null ? '-' : m(last, 'op').toFixed(2) + '%'}</b><div class="kv">${dd(m(last, 'op'), m(ly, 'op'))}</div></div>
+      <div class="stat"><small>淨利率</small><b>${m(last, 'ni') == null ? '-' : m(last, 'ni').toFixed(2) + '%'}</b><div class="kv">${dd(m(last, 'ni'), m(ly, 'ni'))}</div></div>
+      ${years.length ? `<div class="stat"><small>年度 EPS</small><div class="kv">${years.map((y) => `<span>${y} <b class="${cls(ann[y])}">${fmtNum(ann[y], 2)}</b></span>`).join('')}</div></div>` : ''}
+    </div>
+    <div class="legend" id="fin-legend"><span><i class="dot" style="background:#f23645"></i>EPS（柱，右軸）</span><span><i class="dot" style="background:#f5c542"></i>毛利率</span><span><i class="dot" style="background:#4fc3f7"></i>營益率</span><span><i class="dot" style="background:#c084fc"></i>淨利率（左軸 %）</span></div>
+    <div class="chart chart-fund" id="fin-chart"></div>
+    <div class="scroll"><table class="tbl"><thead><tr><th>季別</th><th>營收(億)</th><th>營收年增</th><th>毛利率</th><th>營益率</th><th>淨利率</th><th>EPS</th><th>EPS 年增</th></tr></thead><tbody>
+    ${[...F].reverse().slice(0, 12).map((x) => { const p = prevY(x); return `<tr><td>${esc(x.yq)}</td><td>${x.rev == null ? '-' : fmtNum(x.rev / 1e5, 2)}</td>${td(p?.rev && x.rev != null ? ((x.rev - p.rev) / Math.abs(p.rev)) * 100 : null, (v) => v.toFixed(2) + '%')}
+      ${pctCell(m(x, 'gp'))}${pctCell(m(x, 'op'))}${pctCell(m(x, 'ni'))}<td class="${cls(x.eps)}"><b>${x.eps == null ? '-' : fmtNum(x.eps, 2)}</b></td>${td(p?.eps != null && x.eps != null ? x.eps - p.eps : null, (v) => v.toFixed(2))}</tr>`; }).join('')}</tbody></table></div>
+    <p class="muted pad-s">EPS 年增為與去年同一季相比的差額（元）。金融保險業沒有毛利率；銀行營收以利息淨收益加利息以外淨損益計。</p></section>`;
+}
+
+function drawFin(F) {
+  const el = $('#fin-chart');
+  if (!el || F.length < 2) return;
+  const ch = LWC.createChart(el, chartOptions({ leftPriceScale: { visible: true, borderColor: 'transparent' }, handleScroll: false, handleScale: false }));
+  cleanup.push(() => ch.remove());
+  // 季別轉成該季最後一天，給時間軸用
+  const t = (yq) => `${yq.slice(0, 4)}-${String(+yq.slice(5) * 3).padStart(2, '0')}-28`;
+  const eps = ch.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false, priceFormat: { type: 'custom', formatter: (v) => v.toFixed(2) } });
+  eps.setData(F.filter((x) => x.eps != null).map((x) => ({ time: t(x.yq), value: x.eps, color: x.eps >= 0 ? 'rgba(242,54,69,.75)' : 'rgba(16,185,129,.75)' })));
+  for (const [k, c] of [['gp', '#f5c542'], ['op', '#4fc3f7'], ['ni', '#c084fc']]) {
+    const d = F.map((x) => ({ time: t(x.yq), value: pctOf(x[k], x.rev) })).filter((x) => x.value != null);
+    if (!d.length) continue;
+    const l = ch.addLineSeries({ color: c, lineWidth: 2, priceScaleId: 'left', priceLineVisible: false, lastValueVisible: false, priceFormat: { type: 'custom', formatter: (v) => v.toFixed(1) + '%' } });
+    l.setData(d);
+  }
+  ch.applyOptions({ localization: { locale: 'zh-TW', dateFormat: 'yyyy/MM' } });
+  ch.timeScale().fitContent();
+}
+
+function divPolicyHTML(s, F) {
+  const D = s.div || [];
+  if (!D.length) return '<section class="card"><div class="card-h"><h3>股利政策</h3></div><div class="muted pad">2018 年以來沒有除權息紀錄，或資料尚在補抓中</div></section>';
+  const { date: today } = tpeNow();
+  const ann = annualEPS(F);
+  const byY = {};
+  for (const [d, cash, stk] of D) {
+    const e = (byY[d.slice(0, 4)] ??= { cash: 0, stk: 0, n: 0, fut: 0 });
+    e.cash += cash || 0; e.stk += (stk || 0) / 100; e.n++; if (d > today) e.fut++;
+  }
+  // 殖利率：現金股利 ÷ 當年平均收盤（只算網站保有的股價）
+  const avg = {};
+  for (const r of s._rows) { const y = r.date.slice(0, 4); (avg[y] ??= [0, 0]); avg[y][0] += r.close; avg[y][1]++; }
+  const ys = Object.keys(byY).sort().reverse();
+  let streak = 0;
+  const cy = +today.slice(0, 4);
+  for (let y = cy; byY[y]?.cash > 0 || (y === cy && !byY[y]); y--) { if (byY[y]?.cash > 0) streak++; if (y < cy - 30) break; }
+  return `<section class="card"><div class="card-h"><h3>股利政策</h3><small class="muted">依除權息日所在年度彙總（證交所、櫃買中心除權息資料）</small></div>
+    <div class="kv"><span>近年連續配發現金股利 <b>${streak}</b> 年</span>${byY[cy] ? `<span>${cy} 年已${byY[cy].fut ? '公告' : '發放'} <b>${byY[cy].n}</b> 次${byY[cy].fut ? `（含 ${byY[cy].fut} 次尚未除息）` : ''}</span>` : ''}</div>
+    <div class="scroll"><table class="tbl"><thead><tr><th>年度</th><th>次數</th><th>現金股利</th><th>股票股利</th><th>合計(元)</th><th>殖利率<small>÷當年均價</small></th><th>配發率<small>現金÷前一年EPS</small></th></tr></thead><tbody>
+    ${ys.map((y) => { const e = byY[y]; const a = avg[y] && avg[y][1] >= 20 ? avg[y][0] / avg[y][1] : null; const eps = ann[+y - 1];
+      return `<tr><td>${y}${e.fut ? ' <small class="muted">含預告</small>' : ''}</td><td>${e.n}</td><td><b>${fmtNum(e.cash, 2)}</b></td><td>${e.stk ? fmtNum(e.stk, 2) : '-'}</td><td>${fmtNum(e.cash + e.stk, 2)}</td>
+        <td>${a ? ((e.cash / a) * 100).toFixed(2) + '%' : '-'}</td><td>${eps > 0 ? ((e.cash / eps) * 100).toFixed(0) + '%' : '-'}</td></tr>`; }).join('')}</tbody></table></div>
+    <h4>每次除權息</h4><div class="scroll"><table class="tbl"><thead><tr><th>除權息日</th><th>現金股利(元)</th><th>股票股利(元)</th><th></th></tr></thead><tbody>
+    ${[...D].reverse().slice(0, 16).map(([d, cash, stk]) => `<tr><td>${esc(d)}</td><td>${fmtNum(cash, 4).replace(/\.?0+$/, '')}</td><td>${stk ? fmtNum(stk / 100, 4).replace(/\.?0+$/, '') : '-'}</td><td>${d > today ? '<span class="kind k-ex">即將除權息</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
+    <p class="muted pad-s">股票股利以每股配發面額（元）表示，1 元＝每千股配 100 股。配發率以發放年度的現金股利對比前一年度 EPS，季配息公司的所屬年度可能略有落差，僅供參考。</p></section>`;
 }
 
 // ---------------- 族群 ----------------
@@ -891,7 +979,7 @@ function syncBadge() {
 function renderSettings() {
   const cfg = sync.getConfig();
   const st = sync.getStatus();
-  view.innerHTML = `<section class="card"><div class="card-h"><h3>技術指標參數</h3><small class="muted">均線、布林、KD、MACD、RSI、乖離率、威廉 %R、DMI、均量</small></div>
+  view.innerHTML = `${installHTML()}<section class="card"><div class="card-h"><h3>技術指標參數</h3><small class="muted">均線、布林、KD、MACD、RSI、乖離率、威廉 %R、DMI、均量</small></div>
       <p class="muted" id="prm-sum">${esc(paramSummary(getParams(store)))}</p>
       <div class="toolbar"><button class="btn" id="prm-open">⚙ 調整參數</button></div></section>
     <section class="card"><div class="card-h"><h3>跨裝置同步</h3><small class="muted">自選股、資產紀錄、指標參數、副圖選擇、選股條件、提醒狀態</small></div>
@@ -960,6 +1048,7 @@ function renderSettings() {
       msg(`已匯入 ${n} 項設定`);
     } catch { msg('備份內容格式不正確，請確認是本網站匯出的備份檔或代碼', true); }
   };
+  $('#pwa-install')?.addEventListener('click', async () => { installEvt.prompt(); await installEvt.userChoice.catch(() => null); installEvt = null; route(); });
   $('#prm-open').onclick = () => openParams(store, (p) => ($('#prm-sum').textContent = paramSummary(p)));
   $('#bk-file').onclick = () => {
     const d = new Date();
@@ -1018,6 +1107,38 @@ function route() {
   if (restore) Promise.resolve(p).then(() => setTimeout(() => window.scrollTo(0, restore), 50));
 }
 
+// ---------------- PWA：加入主畫面、離線、改版提示 ----------------
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (location.hash.startsWith('#/settings')) route(); });
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+function setupPWA() {
+  // 預覽環境（嵌入框、示範資料）不啟用，避免快取到示範畫面；本機測試可加 ?sw=1
+  const force = new URLSearchParams(location.search).has('sw');
+  if (!('serviceWorker' in navigator) || window.top !== window || (!force && (demoMode() || location.protocol !== 'https:'))) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || document.querySelector('.update-toast')) return;
+    const t = document.createElement('div');
+    t.className = 'update-toast';
+    t.innerHTML = '致富寶已更新到新版本 <button class="btn primary">重新整理</button>';
+    t.querySelector('button').onclick = () => location.reload();
+    document.body.appendChild(t);
+  });
+}
+
+function installHTML() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let body;
+  if (isStandalone()) body = '<p>已經是從主畫面開啟的 App 模式 👍</p>';
+  else if (installEvt) body = '<p class="muted">安裝後會出現在主畫面／應用程式清單，開啟時沒有瀏覽器網址列，就像一般 App。</p><div class="toolbar"><button class="btn primary" id="pwa-install">安裝致富寶</button></div>';
+  else if (ios) body = '<ol class="install-steps"><li>用 <b>Safari</b> 打開這個網站（其他瀏覽器在 iPhone 上可能沒有這個選項）</li><li>點畫面下方的 <b>分享</b> 按鈕（方框加向上箭頭）</li><li>往下滑，選 <b>加入主畫面</b>，再按右上角 <b>加入</b></li></ol>';
+  else body = '<ol class="install-steps"><li>Android：用 Chrome 打開，點右上角 <b>⋮</b> → <b>加到主畫面</b>（或「安裝應用程式」）</li><li>電腦：Chrome／Edge 網址列右側的 <b>安裝</b> 圖示</li></ol>';
+  return `<section class="card"><div class="card-h"><h3>安裝到手機主畫面</h3><small class="muted">像 App 一樣開啟，沒網路時也能看上次的資料</small></div>${body}</section>`;
+}
+
 async function init() {
   setupSearch();
   const meta = await getMeta();
@@ -1034,6 +1155,7 @@ async function init() {
   }
   window.addEventListener('hashchange', route);
   route();
+  setupPWA();
   popupAlerts().catch(() => {});
   // 跨裝置同步：開啟時、以及切回這個分頁時（間隔至少 30 秒）從雲端拉最新設定
   syncBadge();

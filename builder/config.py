@@ -17,7 +17,7 @@ THROTTLE = {
     "www.tpex.org.tw": float(os.getenv("THROTTLE_TPEX", 2.0)),
     "www.tdcc.com.tw": float(os.getenv("THROTTLE_TDCC", 1.5)),
     "opendata.tdcc.com.tw": 1.0,
-    "mopsov.twse.com.tw": 2.0,
+    "mopsov.twse.com.tw": 4.0,
     "isin.twse.com.tw": 2.0,
     "ic.tpex.org.tw": 2.0,
 }
@@ -35,3 +35,6 @@ REVENUE_MONTHS = int(os.getenv("REVENUE_MONTHS", 25))
 # 除權息歷史（資產頁自動登記股利）：從哪一年開始補，以及每次最多查幾筆「權／權息」明細
 DIV_FROM_YEAR = int(os.getenv("DIV_FROM_YEAR", 2018))
 DIV_DETAIL_PER_RUN = int(os.getenv("DIV_DETAIL_PER_RUN", 120))
+
+# 財報（綜合損益表）從哪一年開始補
+FIN_FROM_YEAR = int(os.getenv("FIN_FROM_YEAR", 2019))

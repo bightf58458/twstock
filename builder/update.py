@@ -4,8 +4,8 @@ import time
 from datetime import datetime, timedelta
 
 from . import db
-from .config import DIV_DETAIL_PER_RUN, DIV_FROM_YEAR, KEEP_DAYS, REVENUE_MONTHS, TDCC_BACKFILL_SECONDS, TDCC_WEEKS
-from .scrapers import dividends, events, ictpex, isin, mops, tdcc, tpex, twse
+from .config import DIV_DETAIL_PER_RUN, DIV_FROM_YEAR, FIN_FROM_YEAR, KEEP_DAYS, REVENUE_MONTHS, TDCC_BACKFILL_SECONDS, TDCC_WEEKS
+from .scrapers import dividends, events, financials, ictpex, isin, mops, tdcc, tpex, twse
 from .utils import is_listed_code, months_back, now, today
 
 log = logging.getLogger("twstock.update")
@@ -385,6 +385,43 @@ def update_dividends():
     db.conn().commit()
 
 
+# ---------------- 財報（每季綜合損益表，累計數） ----------------
+
+FIN_COLS = ["code", "y", "q", "rev", "gp", "op", "ni", "eps"]
+
+
+def fin_deadline(y, q):
+    """法定公告期限：Q1 5/15、Q2 8/14、Q3 11/14、年報隔年 3/31。"""
+    from datetime import date
+    return {1: date(y, 5, 15), 2: date(y, 8, 14), 3: date(y, 11, 14), 4: date(y + 1, 3, 31)}[q]
+
+
+def update_financials():
+    from datetime import date
+    t = today()
+    for y in range(FIN_FROM_YEAR, t.year + 1):
+        for q in (1, 2, 3, 4):
+            end = date(y, q * 3, 30 if q in (2, 3) else 31)
+            if end >= t:
+                continue  # 這季還沒結束
+            final_after = fin_deadline(y, q) + timedelta(days=10)
+            for market in ("twse", "tpex"):
+                key = f"fin:{market}:{y}Q{q}"
+                last = db.fetched_at(key)
+                if last and last[:10] >= str(final_after):
+                    continue  # 公告期限過後抓過，已完整
+                if last and last[:10] == str(t):
+                    continue  # 公告期間每天抓一次，陸續補上新公布的公司
+                if last and t < fin_deadline(y, q) - timedelta(days=45):
+                    continue  # 離公告期限還早，通常沒有公司公布
+                rows = _try(f"財報 {market} {y}Q{q}", lambda m=market, y=y, q=q: financials.season(m, y, q))
+                if rows is None:
+                    continue
+                db.upsert("fin", [{"code": c, "y": y, "q": q, **v} for c, v in rows.items()], FIN_COLS)
+                db.mark(key, _ts())
+    db.conn().commit()
+
+
 # ---------------- 清理 ----------------
 
 def prune():
@@ -406,6 +443,7 @@ def run(days=5, tdcc_seconds=TDCC_BACKFILL_SECONDS):
     update_revenue()
     update_events()
     update_dividends()
+    update_financials()
     tdcc_latest()
     tdcc_backfill(tdcc_seconds)
     prune()

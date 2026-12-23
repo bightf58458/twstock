@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS fetched (key TEXT PRIMARY KEY, at TEXT);
 CREATE TABLE IF NOT EXISTS events (date TEXT, kind TEXT, code TEXT, title TEXT, detail TEXT, PRIMARY KEY (date, kind, code, title));
 CREATE TABLE IF NOT EXISTS holidays (date TEXT PRIMARY KEY, name TEXT);
 CREATE TABLE IF NOT EXISTS tags (code TEXT, tag TEXT, PRIMARY KEY (code, tag));
+CREATE TABLE IF NOT EXISTS fin (code TEXT, y INTEGER, q INTEGER, rev REAL, gp REAL, op REAL, ni REAL, eps REAL, PRIMARY KEY (code, y, q));
 CREATE TABLE IF NOT EXISTS dividends (code TEXT, date TEXT, cash REAL, stock REAL, src TEXT, PRIMARY KEY (code, date));
 """
 

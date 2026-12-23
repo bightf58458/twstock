@@ -43,6 +43,7 @@ export async function loadStock(code) {
     const keys = s.cols.map((k) => map[k] || k);
     s._rows = s.rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, r[i]])));
     s._weeks = (s.holding?.weeks || []).map((w) => Object.fromEntries(s.holding.cols.map((k, i) => [k, w[i]])));
+    s._fin = (s.fin?.rows || []).map((w) => Object.fromEntries(s.fin.cols.map((k, i) => [k, w[i]])));
     s._revenue = (s.revenue?.rows || []).map((w) => Object.fromEntries(s.revenue.cols.map((k, i) => [k, w[i]])));
   }
   return s;

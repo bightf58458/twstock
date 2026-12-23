@@ -263,6 +263,21 @@ def export(out_dir: Path):
     for r in db.q("SELECT code, date, cash, stock FROM dividends WHERE cash IS NOT NULL AND (cash > 0 OR stock > 0) ORDER BY code, date"):
         divs.setdefault(r["code"], []).append([r["date"], round(r["cash"], 8), round(r["stock"] or 0, 4)])
 
+    # 財報：累計數換算成單季（Q2＝上半年－Q1…），每檔保留近 24 季
+    fins = {}
+    cum = {}
+    for r in db.q("SELECT * FROM fin ORDER BY code, y, q"):
+        cum.setdefault(r["code"], {})[(r["y"], r["q"])] = r
+    for code, m in cum.items():
+        rows = []
+        for (y, q), r in sorted(m.items()):
+            p = m.get((y, q - 1)) if q > 1 else None
+            if q > 1 and p is None:
+                continue
+            one = lambda k: (r[k] - p[k] if p[k] is not None else None) if p and r[k] is not None else (r[k] if q == 1 else None)  # noqa: E731
+            rows.append([f"{y}Q{q}"] + [None if one(k) is None else round(one(k), 2) for k in ("rev", "gp", "op", "ni", "eps")])
+        fins[code] = rows[-24:]
+
     quotes, screen = {}, {k[0]: [] for k in STRATEGIES}
     perf = {}  # code -> {n: (return%, amount)}
     cur, buf = None, []
@@ -286,6 +301,7 @@ def export(out_dir: Path):
                         "labels": {k: v for k, v in LEVELS.items() if k <= 15}},
             "revenue": {"cols": ["ym", "rev", "mom", "yoy", "cum_yoy", "note"], "rows": revenue.get(code, [])[-25:]},
             "div": divs.get(code, []),
+            "fin": {"cols": ["yq", "rev", "gp", "op", "ni", "eps"], "unit": "千元", "rows": fins.get(code, [])},
         })
         if last[0] == latest and last[4] is not None:
             prev = last[4] - (last[5] or 0)
