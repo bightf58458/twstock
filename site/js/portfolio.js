@@ -46,18 +46,22 @@ export function activeList(coll) {
 // 逐筆計算庫存、已實現損益、股利、現金
 export function compute(list, { upTo } = {}) {
   const pos = {};
-  const realized = [], divs = [], warn = [];
+  const realized = [], divs = [], warn = [], closed = [];
   let cash = 0, deposit = 0, fees = 0, taxes = 0, hasCash = false;
-  const P = (t) => (pos[t.code] ??= { code: t.code, name: t.name || t.code, qty: 0, cost: 0, realized: 0, div: 0, first: t.date });
+  // 每檔：目前這一輪（上次出清後到現在）的股數與成本；all* 為所有輪次合計（歷史）
+  const newCycle = (d) => ({ start: d, buyQty: 0, stockQty: 0, cost: 0, sellQty: 0, sellAmt: 0, proceeds: 0, realized: 0, div: 0, fees: 0, taxes: 0, n: 0, ids: [] });
+  const P = (t) => (pos[t.code] ??= { code: t.code, name: t.name || t.code, qty: 0, cost: 0, realized: 0, div: 0, first: t.date, allBuy: 0, allSell: 0, cyc: newCycle(t.date) });
   for (const t of list) {
     if (upTo && t.date > upTo) break;
     if (t.type === 'cash') { cash += t.amount || 0; deposit += t.amount || 0; hasCash = true; continue; }
     const p = P(t);
     if (t.name) p.name = t.name;
     if (t.type === 'buy') {
-      if (p.qty === 0) p.first = t.date;
+      if (p.qty === 0) { p.first = t.date; if (!p.cyc.n || p.cyc.closed) p.cyc = newCycle(t.date); }
+      const c = Math.round(t.price * t.qty) + (t.fee || 0);
       p.qty += t.qty;
-      p.cost += Math.round(t.price * t.qty) + (t.fee || 0);
+      p.cost += c; p.allBuy += c;
+      Object.assign(p.cyc, { buyQty: p.cyc.buyQty + t.qty, cost: p.cyc.cost + c, fees: p.cyc.fees + (t.fee || 0), n: p.cyc.n + 1 }); p.cyc.ids.push(t.id);
       cash += settle(t); fees += t.fee || 0;
     } else if (t.type === 'sell') {
       let q = t.qty;
@@ -69,18 +73,33 @@ export function compute(list, { upTo } = {}) {
       const pnl = proceeds - costOut;
       p.qty -= q; p.cost -= costOut;
       if (p.qty === 0) p.cost = 0;
-      p.realized += pnl;
+      p.realized += pnl; p.allSell += proceeds;
+      Object.assign(p.cyc, { sellQty: p.cyc.sellQty + q, sellAmt: p.cyc.sellAmt + Math.round(t.price * q), proceeds: p.cyc.proceeds + proceeds, realized: p.cyc.realized + pnl,
+        fees: p.cyc.fees + (t.fee || 0), taxes: p.cyc.taxes + (t.tax || 0), n: p.cyc.n + 1 }); p.cyc.ids.push(t.id);
+      // 出清（股數歸零）：這一輪結束，記錄起來
+      if (p.qty === 0 && !p.cyc.closed) {
+        const y = p.cyc, got = y.buyQty + y.stockQty, total = y.realized + y.div;
+        y.closed = true;
+        closed.push({ code: p.code, name: p.name, start: y.start, end: t.date, days: Math.round((Date.parse(t.date) - Date.parse(y.start)) / 864e5),
+          buyQty: y.buyQty, stockQty: y.stockQty, cost: y.cost, avgCost: got ? y.cost / got : 0, sellQty: y.sellQty, sellAvg: y.sellQty ? y.sellAmt / y.sellQty : 0,
+          proceeds: y.proceeds, realized: y.realized, div: y.div, total, pct: y.cost ? (total / y.cost) * 100 : 0, fees: y.fees, taxes: y.taxes, n: y.n, ids: [...y.ids] });
+      }
       realized.push({ id: t.id, date: t.date, code: t.code, name: p.name, qty: q, price: t.price, avg, cost: costOut, proceeds, pnl, pct: costOut ? (pnl / costOut) * 100 : 0, fee: t.fee || 0, tax: t.tax || 0 });
       cash += settle(t); fees += t.fee || 0; taxes += t.tax || 0;
     } else if (t.type === 'div') {
       const net = (t.cash || 0) - (t.fee || 0);
       p.qty += t.sh || 0;
       p.div += net;
+      const last = p.qty === (t.sh || 0) && p.cyc.closed ? closed.findLast((x) => x.code === p.code) : null;
+      if (last) { // 出清後才入帳的股利（例如發放日在賣出之後）算在上一輪
+        last.div += net; last.total += net; last.pct = last.cost ? (last.total / last.cost) * 100 : 0; last.ids.push(t.id);
+        if (t.sh) { p.cyc = newCycle(t.date); p.cyc.stockQty = t.sh; p.cyc.n = 1; p.cyc.ids.push(t.id); }
+      } else { p.cyc.div += net; p.cyc.stockQty += t.sh || 0; p.cyc.ids.push(t.id); }
       cash += net;
       divs.push({ id: t.id, date: t.date, code: t.code, name: p.name, cash: t.cash || 0, sh: t.sh || 0, fee: t.fee || 0, net });
     }
   }
-  return { pos, realized, divs, cash, deposit, fees, taxes, hasCash, warn };
+  return { pos, realized, divs, closed, cash, deposit, fees, taxes, hasCash, warn };
 }
 
 // 目前庫存（含現價、未實現損益）。price(code) 回傳 { close, chg } 或 null
@@ -100,7 +119,10 @@ export function holdings(res, price, cfg) {
     rows.push({
       code: p.code, name: p.name, qty: p.qty, cost: p.cost, avg, close, chg: q.chg ?? 0, hasPrice: q.close != null,
       mv, pnl: net - p.cost, pct: p.cost ? ((net - p.cost) / p.cost) * 100 : 0,
-      today: Math.round((q.chg ?? 0) * p.qty), be: avg / (1 - r), divAvg: (p.cost - p.div) / p.qty, div: p.div, realized: p.realized,
+      today: Math.round((q.chg ?? 0) * p.qty), be: avg / (1 - r), divAvg: (p.cost - p.cyc.div) / p.qty, div: p.div, realized: p.realized,
+      // 歷史（含之前已出清的輪次）：淨投入＝所有買進成本－所有賣出淨額－所有股利
+      histCost: p.allBuy - p.allSell - p.div, histAvg: (p.allBuy - p.allSell - p.div) / p.qty, allBuy: p.allBuy,
+      histPnl: net - (p.allBuy - p.allSell - p.div), histPct: p.allBuy ? ((net - (p.allBuy - p.allSell - p.div)) / p.allBuy) * 100 : 0,
     });
   }
   const mv = rows.reduce((s, x) => s + x.mv, 0);

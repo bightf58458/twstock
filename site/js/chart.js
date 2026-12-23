@@ -1,7 +1,25 @@
 // K 線圖：主圖（K 棒、均線、布林、成交量）＋ 任意數量副圖（技術指標或籌碼），時間軸與十字線同步。
 import { aggregate, bias, boll, dmi, ema, groupKey, kd, macd, obv, rsi, sma, wr } from './indicators.js';
 import { DEFAULTS } from './params.js';
-import { fmtNum, fmtVol } from './format.js';
+import { esc, fmtNum, fmtVol, md, ymd } from './format.js';
+// 重大訊息標記：[縮寫, 顏色, 圖例 class, 名稱, 圖示, K 線上的文字]
+const EV_MARK = {
+  exdiv: ['息', '#16a34a', 'k-ex', '除權息', 'coin', '除權息'], conf: ['法', '#2563eb', 'k-conf', '法說會', 'mic', '法說會'], agm: ['股', '#7c3aed', 'k-agm', '股東會', 'people', '股東會'],
+  fin: ['財', '#475569', 'k-fin', '財報', 'doc', '財報'], cb: ['債', '#db2777', 'k-cb', '可轉債', 'swap', '可轉債'], gdr: ['海', '#db2777', 'k-gdr', '海外籌資', 'globe', '海外籌資'],
+  bond: ['債', '#db2777', 'k-bond', '公司債', 'scroll', '公司債'], cap: ['增', '#ea580c', 'k-cap', '現金增資', 'plus', '現增'], other: ['訊', '#64748b', '', '重大訊息', 'bell', '訊息'],
+};
+const svgI = (d) => `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const EV_ICON = {
+  coin: svgI('<circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.8-1.6-1.2-2.8-1.2-1.6 0-2.8.8-2.8 2s1.2 1.6 2.8 2 2.8.8 2.8 2-1.2 2-2.8 2c-1.2 0-2.2-.4-2.8-1.2M12 6.5V8M12 16v1.5"/>'),
+  mic: svgI('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>'),
+  people: svgI('<circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="9" r="2.3"/><path d="M16 14c2.7-.2 4.5 1.6 4.5 4.5"/>'),
+  doc: svgI('<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>'),
+  swap: svgI('<path d="M4 8h13l-3-3M20 16H7l3 3"/>'),
+  globe: svgI('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/>'),
+  scroll: svgI('<path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7"/><path d="M6 4a2 2 0 0 0-2 2v2h4V6a2 2 0 0 0-2-2zM10 9h6M10 13h6"/>'),
+  plus: svgI('<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/>'),
+  bell: svgI('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
+};
 
 const LWC = window.LightweightCharts;
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -59,6 +77,9 @@ export class KChart {
     this.issued = issued;
     this.cyqOn = false;
     this.cyqLines = [];
+    this.events = [];   // 重大訊息 [{date, kind, title, detail}]
+    this.evOn = false;
+    this.evByTime = new Map();
     this.UP = css('--up');
     this.DN = css('--down');
     this.legendEl = legend;
@@ -90,6 +111,10 @@ export class KChart {
     this.cyqCanvas = document.createElement('canvas');
     this.cyqCanvas.className = 'cyq-canvas';
     main.appendChild(this.cyqCanvas);
+    // 重大訊息圖示層（HTML 圖示，跟著 K 棒位置移動）
+    this.evLayer = document.createElement('div');
+    this.evLayer.className = 'ev-layer';
+    main.appendChild(this.evLayer);
     this.main.timeScale().subscribeVisibleLogicalRangeChange(() => this._cyqSoon());
     this._ro = new ResizeObserver(() => this._cyqSoon());
     this._ro.observe(main);
@@ -100,7 +125,7 @@ export class KChart {
   _cyqSoon(time) {
     if (time !== undefined) this.cyqTime = time;
     if (this._cyqRaf) return;
-    this._cyqRaf = requestAnimationFrame(() => { this._cyqRaf = null; this._drawCYQ(); });
+    this._cyqRaf = requestAnimationFrame(() => { this._cyqRaf = null; this._drawCYQ(); this._placeEvents(); });
   }
 
   // 依「成交量 × 換手率衰減」估算各價位的持有成本分布（類似富途牛牛／通達信的籌碼分布）
@@ -190,7 +215,7 @@ export class KChart {
     if (this.cyqInfoEl) {
       const f = (x) => fmtNum(x, x >= 100 ? 1 : 2);
       const conc = (r) => (((r[1] - r[0]) / (r[1] + r[0])) * 100).toFixed(1);
-      this.cyqInfoEl.innerHTML = `<b>籌碼分布</b><span class="muted">${d.date}</span>
+      this.cyqInfoEl.innerHTML = `<b>籌碼分布</b><span class="muted">${ymd(d.date)}</span>
         <span>獲利比例 <b class="up">${(d.profit * 100).toFixed(1)}%</b></span>
         <span style="color:#f5c542">平均成本 <b>${f(d.avgCost)}</b></span>
         <span style="color:#10b981">支撐 <b>${d.support != null ? f(d.support) : '-'}</b></span>
@@ -228,6 +253,45 @@ export class KChart {
   setRows(rows, { keepRange = false } = {}) { this.rows = rows; this.render(keepRange); }
   setHolding(h) { this.holding = h || []; this.panes.forEach((p) => p.mode === 'big' && this._renderPane(p)); }
   setPeriod(p) { this.period = p; this.render(); }
+  // 重大訊息標記（K 棒上方的小標籤，十字線移到該根 K 棒時圖例會列出內容）
+  setEvents(list) { this.events = list || []; this._drawEvents(); }
+  toggleEvents(on = !this.evOn) { this.evOn = on; this._drawEvents(); this._legend(null); return on; }
+  _drawEvents() {
+    this.evByTime = new Map();
+    if (!this.evOn || !this.bars?.length) { this._cyqSoon(); return; }
+    const last = this.bars.at(-1).endDate || this.bars.at(-1).time;
+    for (const e of this.events) {
+      if (e.date < this.bars[0].time || e.date > last) continue;
+      const t = this._snap(e.date);
+      if (!t) continue;
+      const arr = this.evByTime.get(t) || [];
+      if (!arr.some((x) => x.kind === e.kind && x.title === e.title)) arr.push(e);
+      this.evByTime.set(t, arr);
+    }
+    this._cyqSoon();
+  }
+  _placeEvents() {
+    const L = this.evLayer;
+    if (!L) return;
+    if (!this.evOn || !this.evByTime.size) { L.innerHTML = ''; return; }
+    const ts = this.main.timeScale(), w = ts.width();
+    let html = '';
+    for (const [time, arr] of this.evByTime) {
+      const x = ts.timeToCoordinate(time);
+      const b = this.barByTime.get(time);
+      if (x == null || !b || x < 8 || x > w - 8) continue;
+      const y = this.candle.priceToCoordinate(b.high);
+      if (y == null) continue;
+      const kinds = [...new Set(arr.map((e) => e.kind))];
+      kinds.forEach((k, i) => {
+        const m = EV_MARK[k] || EV_MARK.other;
+        const top = Math.max(2, y - 28 - i * 25);
+        const label = k === 'exdiv' ? (arr.find((e) => e.kind === 'exdiv')?.title || m[5]) : m[5];
+        html += `<span class="ev-ico${i ? ' up' : ''}" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;--c:${m[1]}">${EV_ICON[m[4]]}<em>${esc(label)}</em></span>`;
+      });
+    }
+    L.innerHTML = html;
+  }
   setPaneMode(i, mode) { this.panes[i].mode = mode; this._renderPane(this.panes[i]); this._legend(null); }
   toggleMA(i) { this.maOn.has(i) ? this.maOn.delete(i) : this.maOn.add(i); this.render(true); return [...this.maOn]; }
   setParams(p) { this.p = p; this.render(true); }
@@ -258,6 +322,7 @@ export class KChart {
       const n = bars.length, show = window.innerWidth < 700 ? 70 : 140;
       this.main.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - show), to: n + 3 });
     }
+    this._drawEvents();
     this._legend(null);
     this._cyqSoon(null);
   }
@@ -429,12 +494,14 @@ export class KChart {
     const prev = b.close - b.change;
     const pct = prev ? (b.change / prev) * 100 : 0;
     const ma = this.p.ma.n.map((n, i) => (this.maOn.has(i) ? `<span style="color:${MA_COLORS[i]}">${this.p.ma.type === 'ema' ? 'EMA' : 'MA'}${n} ${fmtNum(this.maValues[i].get(t))}</span>` : '')).join('');
-    const label = b.endDate && b.endDate !== b.time ? `${b.time}~${b.endDate.slice(5)}` : b.time;
+    const label = b.endDate && b.endDate !== b.time ? `${ymd(b.time)}~${b.endDate.slice(5).replace("-", "/")}` : ymd(b.time);
     if (this.legendEl) {
       this.legendEl.innerHTML = `<span class="muted">${label}</span><span>開<b class="${c}">${fmtNum(b.open)}</b></span><span>高<b class="${c}">${fmtNum(b.high)}</b></span>
         <span>低<b class="${c}">${fmtNum(b.low)}</b></span><span>收<b class="${c}">${fmtNum(b.close)}</b></span>
         <span class="${c}">${b.change > 0 ? '+' : ''}${fmtNum(b.change)} (${pct.toFixed(2)}%)</span>
         <span>${this.volLabel === '億' ? '值' : '量'} ${fmtVol((b.volume || 0) / this.volDiv)}${this.volLabel}</span>${ma}`;
+      const evs = this.evOn ? this.evByTime.get(t) : null;
+      if (evs?.length) this.legendEl.innerHTML += `<div class="ev-legend">${evs.map((e) => `<span class="kind ${(EV_MARK[e.kind] || EV_MARK.other)[2]}">${(EV_MARK[e.kind] || EV_MARK.other)[3]}</span> ${esc(md(e.date))} ${esc(e.title)}${e.detail ? ` <small class="muted">${esc(e.detail)}</small>` : ''}`).join('<br>')}</div>`;
     }
     for (const p of this.panes) {
       if (!p.legendEl) continue;

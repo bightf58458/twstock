@@ -1,6 +1,6 @@
 {
-  "name": "致富寶",
-  "short_name": "致富寶",
+  "name": "知富寶－財富成長日誌",
+  "short_name": "知富寶",
   "description": "台股盤後看盤：大盤、個股 K 線與技術指標、籌碼、財報、選股、自選與資產記帳",
   "lang": "zh-Hant-TW",
   "start_url": "./#/market",

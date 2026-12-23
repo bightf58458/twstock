@@ -6,25 +6,25 @@
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="致富寶" />
+  <meta name="apple-mobile-web-app-title" content="知富寶" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
-  <title>致富寶</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2032%2032%22%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22lg%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23f7b733%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23d4880f%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%228%22%20fill%3D%22url%28%23lg%29%22/%3E%3Crect%20x%3D%227%22%20y%3D%2218%22%20width%3D%224%22%20height%3D%227%22%20rx%3D%221%22%20fill%3D%22%231a1205%22%20opacity%3D%22.85%22/%3E%3Crect%20x%3D%2214%22%20y%3D%2214%22%20width%3D%224%22%20height%3D%2211%22%20rx%3D%221%22%20fill%3D%22%231a1205%22%20opacity%3D%22.85%22/%3E%3Crect%20x%3D%2221%22%20y%3D%2210%22%20width%3D%224%22%20height%3D%2215%22%20rx%3D%221%22%20fill%3D%22%231a1205%22%20opacity%3D%22.85%22/%3E%3Cpath%20d%3D%22M6.5%2014.5%2013%2010l4%202.5%208.5-6%22%20stroke%3D%22%23fff%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22/%3E%3Ccircle%20cx%3D%2225.5%22%20cy%3D%226.5%22%20r%3D%221.8%22%20fill%3D%22%23fff%22/%3E%3C/svg%3E" />
-  <meta name="claude:search" content="致富寶：台股看盤網站，手機與電腦都能查看大盤、類股、排行、個股K線與多副圖技術指標，以及三大法人、融資融券、借券、當沖、外資持股、集保大戶等籌碼和月營收、本益比河流圖。內建籌碼與技術選股。深色看盤介面，類似看盤軟體或股票App。" />
+  <title>知富寶</title>
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
+  <meta name="claude:search" content="知富寶（財富成長日誌）：台股看盤網站，手機與電腦都能查看大盤、類股、排行、個股K線與多副圖技術指標，以及三大法人、融資融券、借券、當沖、外資持股、集保大戶等籌碼和月營收、本益比河流圖。內建籌碼與技術選股。深色看盤介面，類似看盤軟體或股票App。" />
   <link rel="stylesheet" href="css/app.css" />
   <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
   <header class="topbar">
-    <a class="logo" href="#/market" aria-label="致富寶 首頁"><svg class="logo-svg" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f7b733"/><stop offset="1" stop-color="#d4880f"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#lg)"/><rect x="7" y="18" width="4" height="7" rx="1" fill="#1a1205" opacity=".85"/><rect x="14" y="14" width="4" height="11" rx="1" fill="#1a1205" opacity=".85"/><rect x="21" y="10" width="4" height="15" rx="1" fill="#1a1205" opacity=".85"/><path d="M6.5 14.5 13 10l4 2.5 8.5-6" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="25.5" cy="6.5" r="1.8" fill="#fff"/></svg><span class="logo-text">致富寶</span></a>
+    <a class="logo" href="#/market" aria-label="知富寶 首頁"><img class="logo-svg" src="logo.svg" width="28" height="28" alt="" aria-hidden="true"><span class="logo-words"><span class="logo-text">知富寶</span><small class="logo-sub">財富成長日誌</small></span></a>
     <nav class="topnav">
       <a href="#/market" data-nav="market">大盤</a>
       <a href="#/screener" data-nav="screener">選股</a>
       <a href="#/watch" data-nav="watch">自選</a>
       <a href="#/assets" data-nav="assets">資產</a>
-      <a href="#/settings" data-nav="settings">設定</a>
     </nav>
     <div class="search-wrap">
       <input id="search" type="search" placeholder="輸入代號或名稱，例如 2330、台積電" autocomplete="off" enterkeyhint="search" />
@@ -32,6 +32,7 @@
     </div>
     <a href="#/settings" id="sync-badge" class="badge sync">未同步</a>
     <span id="mode" class="badge">…</span>
+    <a href="#/settings" data-nav="settings" class="set-ico" title="設定" aria-label="設定"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></a>
   </header>
   <div id="demo-banner" class="demo-banner" hidden>目前沒有讀到真實資料，畫面為<b>隨機產生的示範資料</b>，不代表真實行情。部署到 GitHub Pages 並完成第一次資料更新後，就會顯示證交所／櫃買中心／集保的真實資料。</div>
 

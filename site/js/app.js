@@ -4,7 +4,7 @@ import { raw, upgradeLocal } from './storage.js';
 import { KChart, PANES, chartOptions, maButtons } from './chart.js';
 import { getParams, openParams, paramSummary } from './params.js';
 import { aggregate, kd, sma } from './indicators.js';
-import { cls, esc, fmtNum, fmtPrice, fmtSigned, fmtVol, fmtYi } from './format.js';
+import { cls, esc, fmtNum, fmtPrice, fmtSigned, fmtVol, fmtYi, md, ymd } from './format.js';
 import { renderAssets } from './assets.js';
 import { bindSortBar, dragCell, enableReorder, groupOf, reorderSubset, sortBarHTML, sortCodes } from './sortlist.js';
 import { DEFAULT_CFG, activeList, compute, holdings } from './portfolio.js';
@@ -12,7 +12,7 @@ import { DEFAULT_CFG, activeList, compute, holdings } from './portfolio.js';
 const $ = (s, el = document) => el.querySelector(s);
 let view = $('#view');
 // 網站版本（每次改版時更新）
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2';
 let cleanup = [];
 const LWC = window.LightweightCharts;
 
@@ -125,7 +125,7 @@ async function renderMarket() {
       <p class="muted pad-s" id="sp-note"></p></section>
     <section class="card"><div class="card-h"><h3>族群表現</h3><small class="muted">依成交值加權漲跌幅，點選可看成分股</small></div>
       <p class="muted pad-s">族群依櫃買中心產業價值鏈資訊平台細分，一檔股票可屬於多個族群；平台未收錄的股票以交易所產業別歸類。</p>
-      <div id="sectors"></div><div id="sector-detail"></div></section>
+      <div class="toolbar sec-tools" id="sec-tools"></div><div id="sectors"></div><div id="sector-detail"></div></section>
     <section class="card"><div class="card-h"><h3>排行榜</h3><small class="muted" id="rank-date"></small></div>
       <div class="chips wrap" id="rank-tabs">${Object.entries(RANKS).map(([k, v], i) => `<button data-k="${k}" class="${i ? '' : 'on'}">${v[0]}</button>`).join('')}</div>
       <div id="rank-list"></div></section>`;
@@ -159,21 +159,32 @@ async function renderMarket() {
   $('#idx-cards').innerHTML = ['TAIEX', 'TPEX'].map((k) => {
     const d = mk.indices?.[k];
     if (!d) return '<div class="card idx muted">尚無資料</div>';
-    return `<div class="card idx"><div class="muted">${k === 'TAIEX' ? '加權指數' : '櫃買指數'} <small>${esc(d.date)}</small></div>
+    return `<div class="card idx"><div class="muted">${k === 'TAIEX' ? '加權指數' : '櫃買指數'} <small>${esc(ymd(d.date))}</small></div>
       <div class="big ${cls(d.change)}">${fmtNum(d.close, 2)}</div><div class="${cls(d.change)}">${fmtSigned(d.change, (v) => fmtNum(v, 2))}　${pctTxt(d.change_pct)}</div>
       <div class="kv"><span>開 ${fmtNum(d.open, 2)}</span><span>高 ${fmtNum(d.high, 2)}</span><span>低 ${fmtNum(d.low, 2)}</span></div></div>`;
   }).join('');
   const m = mk.market || {};
   $('#mk-stats').innerHTML = `${m.amount ? `<span>上市成交值 <b>${fmtYi(m.amount, 0)}</b> 億</span>` : ''}
     ${m.dt_ratio_twse != null ? `<span>上市當沖比重 <b>${m.dt_ratio_twse}%</b></span>` : ''}${m.dt_ratio_tpex != null ? `<span>上櫃當沖比重 <b>${m.dt_ratio_tpex}%</b></span>` : ''}`;
-  $('#totals-date').textContent = mk.inst_date || '';
+  $('#totals-date').textContent = ymd(mk.inst_date);
   const SHORT = { '外資及陸資(不含外資自營商)': '外資', '外資自營商': '外資自營商', '自營商(自行買賣)': '自營商（自行）', '自營商(避險)': '自營商（避險）', '投信': '投信', '合計': '合計' };
-  const maxNet = Math.max(...(mk.inst_totals || []).map((r) => Math.abs(r.net || 0)), 1);
-  $('#totals').innerHTML = mk.inst_totals?.length ? `<div class="inst">${mk.inst_totals.map((r) => `<div class="irow ${r.name === '合計' ? 'tot' : ''}">
-      <span class="iname">${esc(SHORT[r.name] || r.name)}</span>
-      <span class="ibar"><i class="${r.net >= 0 ? 'up-bg' : 'down-bg'}" style="width:${(Math.abs(r.net || 0) / maxNet) * 100}%"></i></span>
-      <b class="${cls(r.net)}">${fmtSigned(r.net, (v) => fmtYi(v, 1))}</b>
-      <small class="muted">買 ${fmtYi(r.buy, 1)}・賣 ${fmtYi(r.sell, 1)}</small></div>`).join('')}</div><p class="muted pad-s">上市，單位：億元</p>` : '<div class="muted pad">尚無資料</div>';
+  // 三大法人：上方是合計（大字＋買超／賣超），下面每個法人一列，中間是以 0 為中心的左右長條（左＝賣超、右＝買超）
+  const IT = mk.inst_totals || [];
+  const tot = IT.find((r) => r.name === '合計');
+  const ORD = ['外資及陸資(不含外資自營商)', '投信', '自營商(自行買賣)', '自營商(避險)', '外資自營商'];
+  const parts = IT.filter((r) => r.name !== '合計').sort((x, y) => (ORD.indexOf(x.name) + 1 || 99) - (ORD.indexOf(y.name) + 1 || 99));
+  const maxNet = Math.max(...parts.map((r) => Math.abs(r.net || 0)), 1);
+  const bs = (r) => `買 ${fmtYi(r.buy, 1)}<i>／</i>賣 ${fmtYi(r.sell, 1)}`;
+  $('#totals').innerHTML = IT.length ? `<div class="inst2">
+      ${tot ? `<div class="inst-hero"><div><small class="muted">三大法人合計</small>
+        <div class="hero-v"><b class="${cls(tot.net)}">${fmtSigned(tot.net, (v) => fmtYi(v, 1))}</b><span>億</span>
+        <em class="pill ${tot.net >= 0 ? 'up-pill' : 'down-pill'}">${tot.net >= 0 ? '買超' : '賣超'}</em></div></div>
+        <small class="muted hero-bs">${bs(tot)}</small></div>` : ''}
+      ${parts.map((r) => { const w = (Math.abs(r.net || 0) / maxNet) * 100; return `<div class="ir2">
+        <div class="ir2-n"><b>${esc(SHORT[r.name] || r.name)}</b><small class="muted">${bs(r)}</small></div>
+        <div class="ir2-bar"><span class="neg">${r.net < 0 ? `<i style="width:${w}%"></i>` : ''}</span><span class="pos">${r.net > 0 ? `<i style="width:${w}%"></i>` : ''}</span></div>
+        <b class="ir2-v ${cls(r.net)}">${fmtSigned(r.net, (v) => fmtYi(v, 1))}</b></div>`; }).join('')}
+    </div><p class="muted pad-s">上市，單位：億元</p>` : '<div class="muted pad">尚無資料</div>';
 
   // 產業漲跌 Top 3
   let period = 'd';
@@ -190,13 +201,54 @@ async function renderMarket() {
   };
 
   // 類股表現
+  // 篩選：範圍（細分族群／主族群，預設細分）、搜尋、排序；預設只顯示兩端，可展開全部
+  const ALL_SECS = mk.tag_sectors || [];
+  const hasMain = ALL_SECS.some((x) => x.main != null);
+  let secScope = hasMain ? (store.get('secScope', 'sub') === 'main' ? 'main' : 'sub') : 'all', secSort = store.get('secSort', 'pct'), secQ = '', secAll = false;
+  const TOPN = 10;
+  if (ALL_SECS.length) {
+    $('#sec-tools').innerHTML = `${hasMain ? segHTML('sec-scope', [['sub', '細分族群'], ['main', '主族群']], secScope) : ''}
+      ${segHTML('sec-sort', [['pct', '漲跌幅'], ['amt', '成交值'], ['n', '檔數']], secSort)}
+      <input id="sec-q" type="search" class="sec-q" placeholder="搜尋族群，例如 記憶、光通" autocomplete="off" aria-label="搜尋族群">`;
+    if (hasMain) onSeg('sec-scope', (k) => { secScope = k; store.set('secScope', k); secAll = false; showSectors(); });
+    onSeg('sec-sort', (k) => { secSort = k; store.set('secSort', k); secAll = false; showSectors(); });
+    $('#sec-q').addEventListener('input', (e) => { secQ = e.target.value.trim(); showSectors(); });
+  }
   const showSectors = () => {
-    const secs = mk.tag_sectors || [];
-    const maxAbs = Math.max(...secs.map((x) => Math.abs(x.pct)), 0.01);
-    $('#sectors').innerHTML = secs.length ? `<div class="sectors">${secs.map((x) => `<button class="sec" data-sec="${esc(x.name)}">
-      <span class="sname">${esc(x.name)}</span><span class="sbar"><i class="${x.pct >= 0 ? 'up-bg' : 'down-bg'}" style="width:${(Math.abs(x.pct) / maxAbs) * 100}%"></i></span>
-      <b class="${cls(x.pct)}">${pctTxt(x.pct)}</b><small class="muted">${x.n} 檔 · ${x.up}↑ ${x.down}↓ · ${fmtNum(x.amt, 0)}億</small></button>`).join('')}</div>`
-      : '<div class="muted pad">尚無族群資料（每週更新一次）</div>';
+    const q = secQ.toLowerCase();
+    const pool = ALL_SECS.filter((x) => (secScope === 'all' || (secScope === 'main' ? x.main : !x.main)) && (!q || x.name.toLowerCase().includes(q)));
+    const key = { pct: (x) => x.pct, amt: (x) => x.amt, n: (x) => x.n }[secSort];
+    const secs = [...pool].sort((a, b) => key(b) - key(a) || b.pct - a.pct);
+    const maxAbs = Math.max(...pool.map((x) => Math.abs(x.pct)), 0.01);
+    // 條列：族群（檔數）｜以 0 為中心的漲跌幅長條｜漲跌幅｜漲／平／跌家數比例條｜成交值
+    const row = (x) => {
+      const w = (Math.min(Math.abs(x.pct), maxAbs) / maxAbs) * 100, flat = x.n - x.up - x.down;
+      return `<button class="sl" data-sec="${esc(x.name)}">
+        <span class="sl-n"><b>${esc(x.name)}</b><small class="muted">${x.n} 檔</small></span>
+        <span class="ir2-bar sl-bar"><span class="neg">${x.pct < 0 ? `<i style="width:${w}%"></i>` : ''}</span><span class="pos">${x.pct > 0 ? `<i style="width:${w}%"></i>` : ''}</span></span>
+        <b class="sl-p ${cls(x.pct)}">${pctTxt(x.pct)}</b>
+        <span class="sl-br" title="上漲 ${x.up}・平盤 ${flat}・下跌 ${x.down}"><span class="t-br"><i class="u" style="flex:${x.up}"></i><i class="f" style="flex:${flat}"></i><i class="d" style="flex:${x.down}"></i></span>
+          <small><span class="up">▲${x.up}</span> <span class="down">▼${x.down}</span></small></span>
+        <span class="sl-a">${fmtNum(x.amt, 0)}<small class="muted"> 億</small></span></button>`;
+    };
+    const head = '<div class="sl sl-h"><span>族群</span><span></span><span>漲跌幅</span><span>漲跌家數</span><span>成交值</span></div>';
+    const col = (title, g) => `<div class="slcol">${title ? `<h4 class="sl-t${title === '&nbsp;' ? ' blank' : ''}">${title}</h4>` : ''}${head}${g.map(row).join('') || '<div class="muted pad-s">沒有符合的族群</div>'}</div>`;
+    let cols;
+    if (!ALL_SECS.length) cols = null;
+    else if (q || secAll || secs.length <= TOPN * 2) {
+      const half = Math.ceil(secs.length / 2);
+      const lbl = q ? `搜尋「${esc(secQ)}」：${secs.length} 個` : `全部 ${secs.length} 個`;
+      cols = secs.length ? [col(lbl, secs.slice(0, half)), half < secs.length ? col('&nbsp;', secs.slice(half)) : ''] : [col(lbl, [])];
+    } else if (secSort === 'pct') {
+      cols = [col('<span class="up">漲幅前 10</span>', secs.slice(0, TOPN)), col('<span class="down">跌幅前 10</span>', secs.slice(-TOPN).reverse())];
+    } else {
+      const nm = secSort === 'amt' ? '成交值' : '檔數';
+      cols = [col(`${nm}前 20`, secs.slice(0, TOPN)), col('&nbsp;', secs.slice(TOPN, TOPN * 2))];
+    }
+    const more = ALL_SECS.length && !q && secs.length > TOPN * 2
+      ? `<button class="btn ghost sec-more" id="sec-more">${secAll ? '收合，只看前 10' : `顯示全部（共 ${secs.length} 個）`}</button>` : '';
+    $('#sectors').innerHTML = cols ? `<div class="slist">${cols.join('')}</div>${more}` : '<div class="muted pad">尚無族群資料（每週更新一次）</div>';
+    $('#sec-more')?.addEventListener('click', () => { secAll = !secAll; showSectors(); });
     $('#sector-detail').innerHTML = '';
   };
   const showDetail = async (name) => {
@@ -217,7 +269,7 @@ async function renderMarket() {
   const showRank = (k) => {
     const signed = /^(foreign|trust|qfii|big)/.test(k);
     const ago = mk.big_week ? dayDiff(mk.big_week, tpeNow().date) : null;
-    $('#rank-date').textContent = k.startsWith('big') ? `集保 ${mk.big_week || ''} 資料（${ago == null ? '' : ago === 0 ? '今天' : ago + ' 天前'}），與前一週比較` : `${signed ? mk.inst_date || mk.date : mk.date}・股東人數與散戶比例為集保 ${mk.big_week || ''} 週資料`;
+    $('#rank-date').textContent = k.startsWith('big') ? `集保 ${ymd(mk.big_week)} 資料（${ago == null ? '' : ago === 0 ? '今天' : ago + ' 天前'}），與前一週比較` : `${ymd(signed ? mk.inst_date || mk.date : mk.date)}・股東人數與散戶比例為集保 ${ymd(mk.big_week)} 週資料`;
     $('#rank-list').innerHTML = mk.ranks[k]?.length ? rankTable(mk.ranks[k], RANKS[k][1], signed) : '<div class="muted pad">尚無資料（需累積兩週以上的集保資料）</div>';
   };
   showRank('gainers');
@@ -254,13 +306,13 @@ async function computeAlerts() {
     const fomc = (ev.fomc || []).filter((f) => f.date >= today && f.date <= end);
     if (us.length || fomc.length) {
       alerts.push({ level: 'warn', key: 'us', title: `未來一週有 ${us.length + fomc.length} 項美國重大經濟數據`,
-        body: [...fomc.map((f) => `${f.date.slice(5)}（${wd(f.date)}）${f.title}（台北時間隔日凌晨公布）`), ...us.map((e) => `${e.date.slice(5)}（${wd(e.date.slice(0, 10))}）${e.title}`)].slice(0, 6) });
+        body: [...fomc.map((f) => `${md(f.date)}（${wd(f.date)}）${f.title}（台北時間隔日凌晨公布）`), ...us.map((e) => `${md(e.date)}（${wd(e.date.slice(0, 10))}）${e.title}`)].slice(0, 6) });
     }
     const s = (ev.settlement || []).find((d) => d >= today);
     if (s) {
       const left = dayDiff(today, s);
       if (left <= 7) {
-        alerts.push({ level: left === 0 ? 'danger' : 'warn', key: 'settle', title: left === 0 ? `今日台指期結算（${s.slice(5)}）` : `台指期 ${s.slice(5)}（${wd(s)}）結算，倒數 ${left} 天`,
+        alerts.push({ level: left === 0 ? 'danger' : 'warn', key: 'settle', title: left === 0 ? `今日台指期結算（${md(s)}）` : `台指期 ${md(s)}（${wd(s)}）結算，倒數 ${left} 天`,
           body: ['結算週前後大盤波動可能放大，留意權值股與期現貨價差'] });
       }
     }
@@ -284,14 +336,14 @@ function usCalendarHTML(ev) {
     ...(ev.us || []).filter((e) => e.date >= addDays(today, 0) && e.date.slice(0, 10) <= end)].sort((a, b) => (a.date > b.date ? 1 : -1));
   const next = (ev.fomc || [])[0];
   return (rows.length ? `<div class="scroll"><table class="tbl us"><thead><tr><th>日期時間</th><th>項目</th><th>預測／前值</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr class="${r.date < now ? 'past' : ''}"><td>${esc(r.date.slice(5))}（${wd(r.date.slice(0, 10))}）</td><td><b>${esc(r.title)}</b></td><td class="muted">${esc(r.detail)}</td></tr>`).join('')}</tbody></table></div>`
+    ${rows.map((r) => `<tr class="${r.date < now ? 'past' : ''}"><td>${esc(md(r.date))}（${wd(r.date.slice(0, 10))}）</td><td><b>${esc(r.title)}</b></td><td class="muted">${esc(r.detail)}</td></tr>`).join('')}</tbody></table></div>`
     : '<div class="muted pad">未來一週沒有高影響力的美國經濟數據</div>')
-    + `<p class="muted pad-s">資料來源：ForexFactory 公開行事曆（高影響力項目）、聯準會官網。週五晚間後通常只看得到本週剩餘項目，週日晚間會更新新一週。${next ? `下次 FOMC 決議：${esc(next.date)}` : ''}</p>`;
+    + `<p class="muted pad-s">資料來源：ForexFactory 公開行事曆（高影響力項目）、聯準會官網。週五晚間後通常只看得到本週剩餘項目，週日晚間會更新新一週。${next ? `下次 FOMC 決議：${esc(ymd(next.date))}` : ''}</p>`;
 }
 
 function renderLimits(mk) {
   const L = mk.limits;
-  $('#lim-date').textContent = mk.date || '';
+  $('#lim-date').textContent = ymd(mk.date);
   if (!L) { $('#limits').innerHTML = '<div class="muted pad">尚無資料</div>'; return; }
   const inds = (arr, c) => arr.map(([n, k]) => `<span class="ichip ${c}">${esc(n)} <b>${k}</b></span>`).join('') || '<span class="muted">無</span>';
   $('#limits').innerHTML = `<div class="lim-n"><div><small>漲停</small><b class="up">${L.up.length}</b></div><div><small>跌停</small><b class="down">${L.down.length}</b></div></div>
@@ -332,6 +384,7 @@ async function renderStock(code, tab = 'tech') {
   renderSide();
   holdLine(s);
   const evP = load('events.json').catch(() => null);
+  s._evP = evP;
   evP.then((ev) => {
     const next = upcoming(ev, code);
     // 頁首顯示最近一筆，點了切到「重大訊息」分頁
@@ -360,7 +413,7 @@ function renderQuote(s) {
       ${info.tags?.length ? `<div class="tags">${info.tags.map((t) => `<a class="ttag" href="#/tag/${encodeURIComponent(t)}">${esc(t)}</a>`).join('')}</div>` : ''}
       <div class="q-price"><span class="big ${cls(a.change)}">${fmtPrice(a.close)}</span>
         <span class="${cls(a.change)}">${a.change > 0 ? '▲' : a.change < 0 ? '▼' : ''} ${fmtNum(Math.abs(a.change ?? 0))}　${pctTxt(prev ? (a.change / prev) * 100 : null)}</span></div>
-      <small class="muted">收盤 ${esc(a.date || '')}</small> <span id="next-ev"></span></div>
+      <small class="muted">收盤 ${esc(ymd(a.date))}</small> <span id="next-ev"></span></div>
       <button class="star ${inWatch(info.code) ? 'on' : ''}" id="star" aria-label="加入自選">${inWatch(info.code) ? '★' : '☆'}</button></div>
     <div class="q-grid">
       ${cell('開盤', fmtPrice(a.open))}${cell('最高', fmtPrice(a.high), 'up')}${cell('最低', fmtPrice(a.low), 'down')}${cell('昨收', fmtPrice(prev))}
@@ -403,6 +456,7 @@ function renderTech(s, body) {
     <div class="toolbar">${segHTML('period', [['D', '日K'], ['W', '週K'], ['M', '月K']], 'D')}
       ${maButtons(getParams(store), store.get('maOn', [0, 1, 2, 3]), 'ma-tog')}<button class="btn ghost prm-btn" id="ma-prm" aria-label="技術指標參數">⚙ 參數</button>
       <button class="btn tog ${store.get('cyq', true) ? 'on' : ''}" id="cyq-tog" aria-pressed="${store.get('cyq', true)}">籌碼分布</button>
+      <button class="btn tog ${store.get('evMarks', true) ? 'on' : ''}" id="ev-tog" aria-pressed="${store.get('evMarks', true)}" title="在 K 線上標出除權息、法說會、股東會、籌資等重大訊息">重大訊息</button>
       <label class="muted small-l">副圖 ${segHTML('pane-n', [['1', '1'], ['2', '2'], ['3', '3']], String(n))}</label></div>
     <div class="legend" id="legend"></div><div class="legend cyq-info" id="cyq-info"></div><div class="chart chart-main" id="main-chart"></div>
     ${Array.from({ length: n }, (_, i) => `<div class="pane-h">${select(i)}<div class="legend" id="pl-${i}"></div></div><div class="chart chart-sub" id="pc-${i}"></div>`).join('')}
@@ -415,6 +469,10 @@ function renderTech(s, body) {
   chart.setRows(s._rows);
   chart.toggleCYQ(store.get('cyq', true));
   $('#cyq-tog').onclick = (e) => { const on = chart.toggleCYQ(); store.set('cyq', on); e.currentTarget.classList.toggle('on', on); e.currentTarget.setAttribute('aria-pressed', on); };
+  chart.setEvents(stockEventList(s));
+  chart.toggleEvents(store.get('evMarks', true));
+  (s._evP || Promise.resolve(null)).then((ev) => chart.setEvents(stockEventList(s, ev)));
+  $('#ev-tog').onclick = (e) => { const on = chart.toggleEvents(); store.set('evMarks', on); e.currentTarget.classList.toggle('on', on); e.currentTarget.setAttribute('aria-pressed', on); };
   onSeg('period', (p) => chart.setPeriod(p));
   onSeg('pane-n', (k) => { store.set('paneCount', +k); cleanup.forEach((f) => f()); cleanup = []; renderTech(s, body); });
   body.querySelectorAll('select[data-pane]').forEach((el) => el.addEventListener('change', () => {
@@ -425,6 +483,23 @@ function renderTech(s, body) {
     b.classList.toggle('on'); b.dataset.b ? chart.toggleBoll() : store.set('maOn', chart.toggleMA(+b.dataset.i));
   });
   $('#ma-prm').onclick = () => openParams(store, (p) => { chart.setParams(p); relabelMA('#ma-tog', p); });
+}
+
+// K 線上的重大訊息：個股歷史除權息＋個股檔案裡的歷史事件＋近期事件（events.json）
+function stockEventList(s, ev) {
+  const out = [], seen = new Set();
+  const add = (date, kind, title, detail) => {
+    const k = date + kind + title; if (!date || seen.has(k)) return; seen.add(k);
+    out.push({ date, kind, title, detail: detail || '' });
+  };
+  for (const [d, cash, stk] of s.div || []) {
+    const parts = [cash ? `現金 ${fmtNum(cash, 4).replace(/\.?0+$/, '')} 元` : '', stk ? `股票 ${fmtNum(stk / 100, 4).replace(/\.?0+$/, '')} 元` : ''].filter(Boolean);
+    add(d, 'exdiv', stk ? (cash ? '除權息' : '除權') : '除息', parts.join('、'));
+  }
+  const divDays = new Set((s.div || []).map((x) => x[0]));
+  const more = [...(s.ev || []), ...(ev?.stocks?.[s.info.code] || [])];
+  for (const e of more) if (!(e[1] === 'exdiv' && divDays.has(e[0]))) add(e[0], e[1], e[2], e[3]);
+  return out.sort((a, b) => (a.date > b.date ? 1 : -1));
 }
 
 // ---- 籌碼分析 ----
@@ -448,7 +523,7 @@ function renderChips(s, body) {
   };
   const b5 = R.at(-6) || R[0] || {};
   const hw = W.at(-1), hp = W.at(-5) || W[0];
-  body.innerHTML = `<section class="card"><div class="card-h"><h3>籌碼日報</h3><small class="muted">${esc(a.date || '')}・單位：張</small></div>
+  body.innerHTML = `<section class="card"><div class="card-h"><h3>籌碼日報</h3><small class="muted">${esc(ymd(a.date))}・單位：張</small></div>
     <div class="stats">${card('外資', 'fi')}${card('投信', 'it')}${card('自營商', 'dl')}${card('三大法人', 'tot')}
       <div class="stat"><small>融資餘額</small><b>${fmtVol(a.mbal)}</b><div class="kv"><span>5日 <b class="${cls(a.mbal - b5.mbal)}">${fmtSigned(a.mbal - b5.mbal, fmtVol)}</b></span><span>券資比 <b>${a.mbal ? ((a.sbal / a.mbal) * 100).toFixed(2) : '-'}%</b></span></div></div>
       <div class="stat"><small>借券賣出餘額</small><b>${fmtVol(a.sblb)}</b><div class="kv"><span>5日 <b class="${cls(a.sblb - b5.sblb)}">${a.sblb != null && b5.sblb != null ? fmtSigned(a.sblb - b5.sblb, fmtVol) : '-'}</b></span></div></div>
@@ -487,7 +562,7 @@ const CHIP_AFTER = {
     const showAt = (d) => {
       const [w, p] = byD.get(d) || [W.at(-1), W.at(-2)];
       const f = (x, y, fn) => (y == null || x == null ? '' : `<small class="${cls(x - y)}">（${fmtSigned(x - y, fn)}）</small>`);
-      leg.innerHTML = `<span>${w.d}</span><span><i class="dot" style="background:#ef4444"></i>大戶 ${p ? `<b class="${cls(w.big1000 - p.big1000)}">${fmtSigned(w.big1000 - p.big1000, (v) => v.toFixed(2))}</b> 百分點` : '-'}</span>
+      leg.innerHTML = `<span>${ymd(w.d)}</span><span><i class="dot" style="background:#ef4444"></i>大戶 ${p ? `<b class="${cls(w.big1000 - p.big1000)}">${fmtSigned(w.big1000 - p.big1000, (v) => v.toFixed(2))}</b> 百分點` : '-'}</span>
         <span><i class="dot" style="background:#f5a524"></i>股東 <b>${fmtVol(w.holders)}</b>${f(w.holders, p?.holders, fmtVol)}</span>
         <span><i class="dot" style="background:#60a5fa"></i>散戶 <b>${w.small50.toFixed(2)}%</b>${f(w.small50, p?.small50, (v) => v.toFixed(2))}</span>`;
     };
@@ -499,23 +574,23 @@ const desc = (R, n = 60) => [...R].reverse().slice(0, n);
 const td = (v, f = fmtVol) => `<td class="${cls(v)}">${v == null ? '-' : fmtSigned(v, f)}</td>`;
 const CHIP_VIEWS = {
   inst: (s) => `<div class="scroll"><table class="tbl"><thead><tr><th>日期</th><th>外資</th><th>投信</th><th>自營商</th><th>合計</th><th>收盤</th><th>漲跌</th></tr></thead><tbody>
-    ${desc(s._rows).map((r) => `<tr><td>${r.date.slice(5)}</td>${td(r.fi)}${td(r.it)}${td(r.dl)}${td(r.tot)}<td>${fmtPrice(r.close)}</td>${td(r.change, fmtNum)}</tr>`).join('')}</tbody></table></div><p class="muted pad-s">單位：張</p>`,
+    ${desc(s._rows).map((r) => `<tr><td>${md(r.date)}</td>${td(r.fi)}${td(r.it)}${td(r.dl)}${td(r.tot)}<td>${fmtPrice(r.close)}</td>${td(r.change, fmtNum)}</tr>`).join('')}</tbody></table></div><p class="muted pad-s">單位：張</p>`,
   margin: (s) => {
     const R = s._rows;
     return `<div class="scroll"><table class="tbl"><thead><tr><th>日期</th><th>資買</th><th>資賣</th><th>資餘額</th><th>資增減</th><th>券賣</th><th>券買</th><th>券餘額</th><th>券增減</th><th>券資比</th><th>資券互抵</th></tr></thead><tbody>
-    ${R.map((r, i) => [r, R[i - 1]]).reverse().slice(0, 60).map(([r, p]) => `<tr><td>${r.date.slice(5)}</td><td>${fmtVol(r.mb)}</td><td>${fmtVol(r.ms)}</td><td><b>${fmtVol(r.mbal)}</b></td>${td(p && r.mbal != null ? r.mbal - p.mbal : null)}
+    ${R.map((r, i) => [r, R[i - 1]]).reverse().slice(0, 60).map(([r, p]) => `<tr><td>${md(r.date)}</td><td>${fmtVol(r.mb)}</td><td>${fmtVol(r.ms)}</td><td><b>${fmtVol(r.mbal)}</b></td>${td(p && r.mbal != null ? r.mbal - p.mbal : null)}
       <td>${fmtVol(r.ss)}</td><td>${fmtVol(r.sb)}</td><td><b>${fmtVol(r.sbal)}</b></td>${td(p && r.sbal != null ? r.sbal - p.sbal : null)}<td>${r.mbal ? ((r.sbal / r.mbal) * 100).toFixed(2) + '%' : '-'}</td><td>${fmtVol(r.off)}</td></tr>`).join('')}</tbody></table></div><p class="muted pad-s">單位：張</p>`;
   },
   sbl: (s) => {
     const R = s._rows;
     return `<div class="scroll"><table class="tbl"><thead><tr><th>日期</th><th>借券賣出餘額</th><th>增減</th><th>當沖量</th><th>成交量</th><th>當沖率</th><th>收盤</th></tr></thead><tbody>
-    ${R.map((r, i) => [r, R[i - 1]]).reverse().slice(0, 60).map(([r, p]) => `<tr><td>${r.date.slice(5)}</td><td>${fmtVol(r.sblb)}</td>${td(p && r.sblb != null && p.sblb != null ? r.sblb - p.sblb : null)}
+    ${R.map((r, i) => [r, R[i - 1]]).reverse().slice(0, 60).map(([r, p]) => `<tr><td>${md(r.date)}</td><td>${fmtVol(r.sblb)}</td>${td(p && r.sblb != null && p.sblb != null ? r.sblb - p.sblb : null)}
       <td>${fmtVol(r.dtv)}</td><td>${fmtVol(r.volume)}</td><td>${r.dtv != null && r.volume ? ((r.dtv / r.volume) * 100).toFixed(1) + '%' : '-'}</td><td>${fmtPrice(r.close)}</td></tr>`).join('')}</tbody></table></div><p class="muted pad-s">單位：張</p>`;
   },
   qfii: (s) => {
     const R = s._rows;
     return `<div class="scroll"><table class="tbl"><thead><tr><th>日期</th><th>外資持股%</th><th>增減(百分點)</th><th>外資買賣超(張)</th><th>收盤</th></tr></thead><tbody>
-    ${R.map((r, i) => [r, R[i - 1]]).reverse().slice(0, 60).map(([r, p]) => `<tr><td>${r.date.slice(5)}</td><td>${r.qp ?? '-'}</td>${td(p && r.qp != null && p.qp != null ? +(r.qp - p.qp).toFixed(2) : null, (v) => v.toFixed(2))}${td(r.fi)}<td>${fmtPrice(r.close)}</td></tr>`).join('')}</tbody></table></div>`;
+    ${R.map((r, i) => [r, R[i - 1]]).reverse().slice(0, 60).map(([r, p]) => `<tr><td>${md(r.date)}</td><td>${r.qp ?? '-'}</td>${td(p && r.qp != null && p.qp != null ? +(r.qp - p.qp).toFixed(2) : null, (v) => v.toFixed(2))}${td(r.fi)}<td>${fmtPrice(r.close)}</td></tr>`).join('')}</tbody></table></div>`;
   },
   bigflow: (s) => {
     const W = s._weeks;
@@ -525,7 +600,7 @@ const CHIP_VIEWS = {
     return `<div class="legend" id="bigflow-leg"></div><div class="chart chart-bigflow" id="bigflow-chart"></div>
       <p class="muted pad-s">柱：千張大戶持股比例週增減（紅＝大戶買超、綠＝大戶賣超）・金線：總股東人數（右軸）・藍線：50 張以下散戶持股%（左軸）。大戶增、股東人數與散戶比例減，代表籌碼往大戶集中。</p>
       <div class="scroll"><table class="tbl"><thead><tr><th>週</th><th>週收盤</th><th>千張大戶%</th><th>大戶買賣超<small>百分點</small></th><th>股東人數</th><th>增減</th><th>散戶%</th><th>增減<small>百分點</small></th></tr></thead><tbody>
-      ${rows.map(([w, p]) => `<tr><td>${w.d.slice(2)}</td><td>${fmtPrice(weekClose(s._rows, w.d))}</td><td>${w.big1000.toFixed(2)}</td>${dv(w.big1000, p.big1000, (v) => v.toFixed(2))}
+      ${rows.map(([w, p]) => `<tr><td>${ymd(w.d).slice(2)}</td><td>${fmtPrice(weekClose(s._rows, w.d))}</td><td>${w.big1000.toFixed(2)}</td>${dv(w.big1000, p.big1000, (v) => v.toFixed(2))}
         <td>${fmtVol(w.holders)}</td>${dv(w.holders, p.holders, fmtVol)}<td>${w.small50.toFixed(2)}</td>${dv(w.small50, p.small50, (v) => v.toFixed(2))}</tr>`).join('')}</tbody></table></div>`;
   },
   holding: (s) => {
@@ -558,7 +633,7 @@ function renderFund(s, body) {
   const lastRev = rev.at(-1);
   const F = s._fin || [];
   const ttm = F.length >= 4 && F.slice(-4).every((x) => x.eps != null) ? F.slice(-4).reduce((t, x) => t + x.eps, 0) : null;
-  body.innerHTML = `<section class="card"><div class="card-h"><h3>估值</h3><small class="muted">${esc(a.date || '')}</small></div>
+  body.innerHTML = `<section class="card"><div class="card-h"><h3>估值</h3><small class="muted">${esc(ymd(a.date))}</small></div>
       <div class="stats">
         <div class="stat"><small>本益比</small><b>${a.pe ? fmtNum(a.pe, 2) : '-'}</b>${pctile != null ? `<div class="kv"><span>位於近 ${Math.round(R.length / 250 * 10) / 10} 年 <b>${pctile}%</b> 分位</span></div>` : ''}</div>
         <div class="stat"><small>股價淨值比</small><b>${a.pb ? fmtNum(a.pb, 2) : '-'}</b></div>
@@ -593,7 +668,7 @@ function renderFund(s, body) {
     const price = ch.addLineSeries({ color: '#f5c542', lineWidth: 2, priceLineVisible: false });
     price.setData(pts.map((r) => ({ time: r.date, value: r.close })));
     ch.timeScale().fitContent();
-    const leg = (r) => ($('#river-legend').innerHTML = `<span class="muted">${r.date}</span><span style="color:#f5c542">股價 <b>${fmtPrice(r.close)}</b></span>` +
+    const leg = (r) => ($('#river-legend').innerHTML = `<span class="muted">${ymd(r.date)}</span><span style="color:#f5c542">股價 <b>${fmtPrice(r.close)}</b></span>` +
       mults.map((m, i) => `<span style="color:${colors[i] === '#1e3a5f' ? '#60a5fa' : colors[i]}">${m}倍 <b>${fmtNum((r.close / r.pe) * m, 1)}</b></span>`).join(''));
     leg(pts.at(-1));
     const byDate = new Map(pts.map((r) => [r.date, r]));
@@ -692,7 +767,7 @@ function divPolicyHTML(s, F) {
       return `<tr><td>${y}${e.fut ? ' <small class="muted">含預告</small>' : ''}</td><td>${e.n}</td><td><b>${fmtNum(e.cash, 2)}</b></td><td>${e.stk ? fmtNum(e.stk, 2) : '-'}</td><td>${fmtNum(e.cash + e.stk, 2)}</td>
         <td>${a ? ((e.cash / a) * 100).toFixed(2) + '%' : '-'}</td><td>${eps > 0 ? ((e.cash / eps) * 100).toFixed(0) + '%' : '-'}</td></tr>`; }).join('')}</tbody></table></div>
     <h4>每次除權息</h4><div class="scroll"><table class="tbl"><thead><tr><th>除權息日</th><th>現金股利(元)</th><th>股票股利(元)</th><th></th></tr></thead><tbody>
-    ${[...D].reverse().slice(0, 16).map(([d, cash, stk]) => `<tr><td>${esc(d)}</td><td>${fmtNum(cash, 4).replace(/\.?0+$/, '')}</td><td>${stk ? fmtNum(stk / 100, 4).replace(/\.?0+$/, '') : '-'}</td><td>${d > today ? '<span class="kind k-ex">即將除權息</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
+    ${[...D].reverse().slice(0, 16).map(([d, cash, stk]) => `<tr><td>${esc(ymd(d))}</td><td>${fmtNum(cash, 4).replace(/\.?0+$/, '')}</td><td>${stk ? fmtNum(stk / 100, 4).replace(/\.?0+$/, '') : '-'}</td><td>${d > today ? '<span class="kind k-ex">即將除權息</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
     <p class="muted pad-s">股票股利以每股配發面額（元）表示，1 元＝每千股配 100 股。配發率以發放年度的現金股利對比前一年度 EPS，季配息公司的所屬年度可能略有落差，僅供參考。</p></section>`;
 }
 
@@ -705,7 +780,7 @@ async function renderTag(name) {
   const amt = rows.reduce((a, r) => a + r[4], 0);
   const pct = amt ? rows.reduce((a, r) => a + r[3] * r[4], 0) / amt : null;
   view.innerHTML = `<section class="card"><button class="back" id="back">← 返回</button>
-    <div class="card-h"><h3>族群：${esc(name)}</h3><small class="muted">${esc(date || '')}・${rows.length} 檔・成交值加權 <b class="${cls(pct)}">${pctTxt(pct)}</b></small></div>
+    <div class="card-h"><h3>族群：${esc(name)}</h3><small class="muted">${esc(ymd(date))}・${rows.length} 檔・成交值加權 <b class="${cls(pct)}">${pctTxt(pct)}</b></small></div>
     ${rows.length ? rankTable(rows, '成交值(億)') : '<div class="muted pad">沒有這個族群的股票</div>'}
     <p class="muted pad-s">族群分類來自櫃買中心產業價值鏈資訊平台。</p></section>`;
   $('#back').onclick = goBack;
@@ -742,7 +817,15 @@ async function renderScreener(arg) {
   let sel = (arg ? decodeURIComponent(arg).split('+') : store.get('scSel', ['sunrise_d'])).filter((i) => byId[i]);
   let mode = store.get('scMode', 'and');
   let sortI = null, dir = -1;
-  view.innerHTML = `<section class="card"><div class="card-h"><h3>選股條件</h3><small class="muted">資料日期 ${esc(sc.date || '')}・可複選</small></div>
+  // 每個條件符合的股票代號，用來即時算「加選這個條件後還剩幾檔」
+  const sets = Object.fromEntries(list.map((x) => [x.id, new Set(x.rows.map((r) => r[0]))]));
+  const countFor = (ids) => {
+    if (!ids.length) return 0;
+    if (mode === 'or') { const u = new Set(); for (const i of ids) for (const c of sets[i]) u.add(c); return u.size; }
+    const [first, ...rest] = ids.map((i) => sets[i]).sort((x, y) => x.size - y.size);
+    let n = 0; for (const c of first) if (rest.every((s) => s.has(c))) n++; return n;
+  };
+  view.innerHTML = `<section class="card"><div class="card-h"><h3>選股條件</h3><small class="muted">資料日期 ${esc(ymd(sc.date))}・可複選・數字為選下去後的檔數</small></div>
     <div class="toolbar">${segHTML('sc-mode', [['and', '全部符合'], ['or', '任一符合']], mode)}<button class="btn ghost" id="sc-clear">清除條件</button></div>
     ${SC_FAMILIES.map(([cat, fams]) => `<div class="sc-cat"><h4>${cat}</h4><div class="fams">${fams.map(([title, opts]) => {
       const items = opts.filter(([i]) => byId[i]);
@@ -753,7 +836,13 @@ async function renderScreener(arg) {
     <p class="muted pad-s">已排除 5 日均量低於 300 張的冷門股。選股結果只是篩選條件，不構成投資建議。</p></section>`;
 
   const draw = () => {
-    view.querySelectorAll('.strat').forEach((b) => { const on = sel.includes(b.dataset.id); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    view.querySelectorAll('.strat').forEach((b) => {
+      const id = b.dataset.id, on = sel.includes(id);
+      const n = countFor(on ? sel : [...sel, id]);
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); b.classList.toggle('zero', n === 0);
+      b.querySelector('span').textContent = n;
+      b.title = `${byId[id].desc}\n${on ? '目前結果' : sel.length ? (mode === 'and' ? '加選後剩' : '加選後共') : '符合'} ${n} 檔`;
+    });
     store.set('scSel', sel); store.set('scMode', mode);
     history.replaceState(null, '', '#/screener/' + sel.join('+'));
     $('#sc-desc').innerHTML = sel.map((i) => `<div class="kv"><span><b>${esc(byId[i].name)}</b>：${esc(byId[i].desc)}</span></div>`).join('');
@@ -898,7 +987,7 @@ async function renderWatch() {
       return `<tr class="grp" data-group="${esc(g)}">${editing ? dragCell('拖曳整個族群') : ''}<td colspan="${NC - (editing ? 1 : 0)}"><b>${esc(g)}</b> <small class="muted">${cs.length} 檔・平均</small> <small class="${cls(avg)}">${pctTxt(avg)}</small></td></tr>${cs.map(row).join('')}`;
     }).join('');
   } else body = codes.map(row).join('');
-  view.innerHTML = `<section class="card"><div class="card-h"><h3>自選股</h3><small class="muted">收盤 ${esc(date || '')}・${nSig} 檔出現警示訊號</small></div>
+  view.innerHTML = `<section class="card"><div class="card-h"><h3>自選股</h3><small class="muted">收盤 ${esc(ymd(date))}・${nSig} 檔出現警示訊號</small></div>
     ${watch.length ? `${sortBarHTML('wsort', WATCH_SORTS, sst, editing)}${editing ? `<p class="muted pad-s">按住 ⋮⋮ 拖曳，或用 ▲▼ 調整${sst.k === 'group' ? '；拖曳族群標題可移動整個族群，股票只能在同族群內移動' : ''}。</p>` : ''}
     <table class="tbl rank wtbl ${editing ? 'editing' : ''}"><thead><tr>${editing ? '<th></th>' : ''}<th>股票</th><th class="r">收盤</th><th class="r">漲跌</th><th class="r">漲跌幅</th>${editing ? '' : '<th class="wevc">近期重大訊息</th><th>警示訊號</th>'}<th></th></tr></thead><tbody>
     ${body}</tbody></table>`
@@ -939,7 +1028,7 @@ function evBadge(e) {
   const { date: today } = tpeNow();
   const [kn, kc] = EV_KIND[e[1]] || [e[1], ''];
   const left = dayDiff(today, e[0]);
-  return `<span class="kind ${kc}" title="${esc(e[3] || '')}">${kn}</span> <small>${esc(e[0].slice(5))}（${left === 0 ? '今天' : left + ' 天後'}）${esc(e[2] !== kn ? e[2] : '')}</small>`;
+  return `<span class="kind ${kc}" title="${esc(e[3] || '')}">${kn}</span> <small>${esc(md(e[0]))}（${left === 0 ? '今天' : left + ' 天後'}）${esc(e[2] !== kn ? e[2] : '')}</small>`;
 }
 
 function eventsHTML(ev, highs, data, codes = watch, { general = true, empty = '近期沒有自選股的重大日程', past = 7 } = {}) {
@@ -956,7 +1045,7 @@ function eventsHTML(ev, highs, data, codes = watch, { general = true, empty = '�
     const left = dayDiff(today, x.date);
     const [kn, kc] = EV_KIND[x.kind] || [x.kind, ''];
     const when = left === 0 ? '<b class="accent">今天</b>' : left > 0 ? `${left} 天後` : `${-left} 天前`;
-    return `<div class="ev ${left < 0 ? 'past' : ''}"><div class="evd"><b>${x.date.slice(5)}</b><small>週${wd(x.date)}・${when}</small></div>
+    return `<div class="ev ${left < 0 ? 'past' : ''}"><div class="evd"><b>${md(x.date)}</b><small>週${wd(x.date)}・${when}</small></div>
       <span class="kind ${kc}">${kn}</span><div class="evt">${x.code ? `<a href="#/stock/${esc(x.code)}"><b>${esc(x.name)}</b> <span class="muted">${esc(x.code)}</span></a>　` : ''}${esc(x.title)}
       ${x.detail ? `<small class="muted">${esc(x.detail)}</small>` : ''}</div></div>`;
   }).join('')}</div>
@@ -1122,7 +1211,7 @@ function setupPWA() {
     if (!hadController || document.querySelector('.update-toast')) return;
     const t = document.createElement('div');
     t.className = 'update-toast';
-    t.innerHTML = '致富寶已更新到新版本 <button class="btn primary">重新整理</button>';
+    t.innerHTML = '知富寶已更新到新版本 <button class="btn primary">重新整理</button>';
     t.querySelector('button').onclick = () => location.reload();
     document.body.appendChild(t);
   });
@@ -1133,7 +1222,7 @@ function installHTML() {
   const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   let body;
   if (isStandalone()) body = '<p>已經是從主畫面開啟的 App 模式 👍</p>';
-  else if (installEvt) body = '<p class="muted">安裝後會出現在主畫面／應用程式清單，開啟時沒有瀏覽器網址列，就像一般 App。</p><div class="toolbar"><button class="btn primary" id="pwa-install">安裝致富寶</button></div>';
+  else if (installEvt) body = '<p class="muted">安裝後會出現在主畫面／應用程式清單，開啟時沒有瀏覽器網址列，就像一般 App。</p><div class="toolbar"><button class="btn primary" id="pwa-install">安裝知富寶</button></div>';
   else if (ios) body = '<ol class="install-steps"><li>用 <b>Safari</b> 打開這個網站（其他瀏覽器在 iPhone 上可能沒有這個選項）</li><li>點畫面下方的 <b>分享</b> 按鈕（方框加向上箭頭）</li><li>往下滑，選 <b>加入主畫面</b>，再按右上角 <b>加入</b></li></ol>';
   else body = '<ol class="install-steps"><li>Android：用 Chrome 打開，點右上角 <b>⋮</b> → <b>加到主畫面</b>（或「安裝應用程式」）</li><li>電腦：Chrome／Edge 網址列右側的 <b>安裝</b> 圖示</li></ol>';
   return `<section class="card"><div class="card-h"><h3>安裝到手機主畫面</h3><small class="muted">像 App 一樣開啟，沒網路時也能看上次的資料</small></div>${body}</section>`;
@@ -1151,7 +1240,7 @@ async function init() {
   } else {
     const u = (meta.updated || '').replace('T', ' ').slice(5, 16).replace('-', '/');
     badge.textContent = `v${APP_VERSION}・${u} 更新`; badge.className = 'badge ver live';
-    badge.title = `資料日期 ${meta.latest || ''}，更新時間 ${meta.updated || ''}`;
+    badge.title = `資料日期 ${ymd(meta.latest)}，更新時間 ${ymd(meta.updated).replace('T', ' ')}`;
   }
   window.addEventListener('hashchange', route);
   route();

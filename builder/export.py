@@ -278,6 +278,9 @@ def export(out_dir: Path):
             rows.append([f"{y}Q{q}"] + [None if one(k) is None else round(one(k), 2) for k in ("rev", "gp", "op", "ni", "eps")])
         fins[code] = rows[-24:]
 
+    stock_evs = {}  # 個股歷史重大訊息（K 線標記用）：code -> [[date, kind, title, detail], ...]
+    for r in db.q("SELECT date, kind, code, title, detail FROM events WHERE code<>'' AND date<=? ORDER BY date", (now().date().isoformat(),)):
+        stock_evs.setdefault(r["code"], []).append([r["date"], r["kind"], r["title"], r["detail"] or ""])
     quotes, screen = {}, {k[0]: [] for k in STRATEGIES}
     perf = {}  # code -> {n: (return%, amount)}
     cur, buf = None, []
@@ -301,6 +304,7 @@ def export(out_dir: Path):
                         "labels": {k: v for k, v in LEVELS.items() if k <= 15}},
             "revenue": {"cols": ["ym", "rev", "mom", "yoy", "cum_yoy", "note"], "rows": revenue.get(code, [])[-25:]},
             "div": divs.get(code, []),
+            "ev": stock_evs.get(code, []),
             "fin": {"cols": ["yq", "rev", "gp", "op", "ni", "eps"], "unit": "千元", "rows": fins.get(code, [])},
         })
         if last[0] == latest and last[4] is not None:
@@ -376,7 +380,7 @@ def export(out_dir: Path):
         summary["ranks"][k] = [list(r[:5]) + holder_cols(hold_summary.get(r[0])) for r in rows]
     _dump(data / "market.json", {**summary, "limits": limits(quotes),
                                  "sector_perf": {"ind": sector_perf(quotes, perf, ind_of), "tag": sector_perf(quotes, perf, tag_of)},
-                                 "tag_sectors": group_today(quotes, tag_of)})
+                                 "tag_sectors": mark_main(group_today(quotes, tag_of), quotes)})
     _dump(data / "events.json", export_events(set(quotes)))
     _dump(data / "meta.json", {"updated": now().isoformat(timespec="minutes"), "latest": latest, "stocks": len(quotes)})
 
@@ -567,6 +571,15 @@ def export_events(codes):
     return {"generated": now().isoformat(timespec="minutes"), "us": us, "fomc": fomc, "settlement": settlement_dates(),
             "holidays": hol, "general": general_events(), "stocks": stocks}
 
+
+
+def mark_main(rows, quotes):
+    """標出主族群（產業價值鏈的主標籤，或交易所產業別），其餘為細分族群。"""
+    from .scrapers.ictpex import CHAINS
+    main = set(CHAINS.values()) | {q[2] for q in quotes.values() if q[2]}
+    for r in rows:
+        r["main"] = r["name"] in main
+    return rows
 
 
 def group_today(quotes, groups_of):

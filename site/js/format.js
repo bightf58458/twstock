@@ -29,3 +29,7 @@ export function fmtSigned(v, f = fmtNum) {
 export const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+// 'YYYY-MM-DD…' → 'MM/DD…'（保留後面的時間）
+export const md = (s) => String(s ?? '').slice(5).replace('-', '/');
+// 'YYYY-MM-DD' → 'YYYY/MM/DD'（字串裡出現的都換，只用在顯示）
+export const ymd = (s) => String(s ?? '').replace(/(\d{4})-(\d{2})-(\d{2})/g, '$1/$2/$3');

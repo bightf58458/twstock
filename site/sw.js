@@ -1,12 +1,12 @@
-// 致富寶 Service Worker：讓網站可以「加入主畫面」像 App 一樣開啟，並在沒有網路時顯示上次的資料。
+// 知富寶 Service Worker：讓網站可以「加入主畫面」像 App 一樣開啟，並在沒有網路時顯示上次的資料。
 // 改版時請把 VERSION 改成和 js/app.js 的 APP_VERSION 一樣，舊快取會自動清掉。
-const VERSION = '1.1.0';
+const VERSION = '1.2';
 const CACHE = `twstock-${VERSION}`;
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'logo.svg',
   'js/app.js', 'js/assets.js', 'js/chart.js', 'js/data.js', 'js/demo.js', 'js/format.js', 'js/indicators.js',
   'js/params.js', 'js/portfolio.js', 'js/sortlist.js', 'js/storage.js', 'js/sync.js',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/maskable-512.png',
 ];
 
 self.addEventListener('install', (e) => {

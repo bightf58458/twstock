@@ -319,7 +319,9 @@ def update_events():
         if rows is not None:
             db.upsert("events", rows, EV_COLS)
             db.mark(key, _ts())
-    db.conn().execute("DELETE FROM events WHERE date < ?", (str(t - timedelta(days=60)),))
+    # 一般事件只留 60 天；個股事件留 3 年，個股 K 線上要標出歷史重大訊息
+    db.conn().execute("DELETE FROM events WHERE code='' AND date < ?", (str(t - timedelta(days=60)),))
+    db.conn().execute("DELETE FROM events WHERE code<>'' AND date < ?", (str(t - timedelta(days=1100)),))
     db.conn().commit()
 
 

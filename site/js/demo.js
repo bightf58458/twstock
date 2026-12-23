@@ -122,8 +122,17 @@ function stock(code) {
   for (let i = rows.length - 1 - Math.floor(r() * per); i > 0; i -= per) div.unshift([rows[i][0], +((rows[i - 1][4] * yld * per) / 250).toFixed(4), !etf && r() < 0.15 ? 50 : 0]);
   if (code === '2330') div.push([iso(new Date(Date.now() + 2 * 864e5)), 5, 0]);
   if (code === '6488') div.push([iso(new Date(Date.now() + 9 * 864e5)), 4, 0]);
+  // 歷史重大訊息（K 線標記示範）：每季法說會、每年股東會，偶爾籌資公告
+  const ev = [];
+  if (!etf) {
+    for (let i = rows.length - 30; i > 0; i -= 63) ev.unshift([rows[i][0], 'conf', '法人說明會', '說明營運概況與財務數字']);
+    for (let i = rows.length - 120; i > 0; i -= 250) ev.unshift([rows[i][0], 'agm', '股東常會', '承認財報、盈餘分配']);
+    if (r() < 0.4 && rows.length > 90) ev.push([rows[rows.length - 80][0], 'cb', '董事會決議發行可轉換公司債', '用於充實營運資金']);
+    ev.sort((x, y) => (x[0] > y[0] ? 1 : -1));
+  }
   return (cache[code] = {
     div,
+    ev,
     info: { code, name: s[1], market: s[2], industry: s[3], issued_shares: s[5], tags: TAGS[code] || [] },
     cols: ['d', 'o', 'h', 'l', 'c', 'chg', 'v', 'amt', 'fi', 'it', 'dl', 'tot', 'mb', 'ms', 'mbal', 'sb', 'ss', 'sbal', 'off', 'qp', 'sblb', 'dtv', 'pe', 'pb', 'dy', 'mlim'],
     rows: etf ? rows.map((x) => x) : rows,
@@ -274,7 +283,19 @@ function market() {
         const s2 = (g[t] ||= { name: t, n: 0, up: 0, down: 0, amt: 0, w: 0 });
         s2.n++; s2.up += x.chg > 0; s2.down += x.chg < 0; s2.amt += x.amt; s2.w += x.amt * x.pct;
       }
-      return Object.values(g).filter((x) => x.n >= 2).map((x) => ({ name: x.name, n: x.n, up: x.up, down: x.down, amt: +(x.amt / 1e8).toFixed(1), pct: +(x.w / x.amt).toFixed(2) })).sort((a, b) => b.pct - a.pct);
+      const inds = new Set(all.map((x) => x.ind));
+      const MAIN = new Set(['半導體', '通信網路', '被動元件', '連接器', '電腦週邊', 'PCB', 'AI', '雲端運算', '資安', '汽車', '金融', '航運交通', '鋼鐵', '石化塑膠', '電機機械', '製藥', '食品']);
+      const rows = Object.values(g).filter((x) => x.n >= 2).map((x) => ({ name: x.name, n: x.n, up: x.up, down: x.down, amt: +(x.amt / 1e8).toFixed(1), pct: +(x.w / x.amt).toFixed(2), main: MAIN.has(x.name) || inds.has(x.name) }));
+      // 示範：真實資料會有上百個細分族群，這裡補一些假的細分族群讓篩選功能有東西可看
+      const rnd = rng(77);
+      const extra = ['矽晶圓', '散熱模組', '伺服器', 'CoWoS', '矽光子', '機殼', '電源供應器', 'BMC', '高速傳輸', 'MLCC', '石英元件', '車用電子', '電動車', '充電樁', '低軌衛星', '無人機', '機器人', '工具機', '風電', '太陽能', '儲能', '重電', '生技新藥', '醫材', 'CDMO', '學名藥', '貨櫃航運', '散裝航運', '航空', '觀光', '營建', '水泥', '紡織', '機能布', '鞋業', '自行車', '遊戲', '電子商務', '數位支付', '資料中心', '邊緣運算', '感測器', 'LED', '面板', '觸控', '光學鏡頭', 'PCB 材料', 'ABF 載板', '測試介面', '探針卡', '設備', '特化', '氣體', '鋼構', '銅箔'];
+      for (const name of extra) {
+        if (rows.some((r) => r.name === name)) continue;
+        const n = 3 + Math.floor(rnd() * 18), pct = +((rnd() - 0.5) * 8).toFixed(2);
+        const up = Math.round(n * Math.min(1, Math.max(0, 0.5 + pct / 8 + (rnd() - 0.5) * 0.3))), down = Math.min(n - up, Math.round((n - up) * (0.7 + rnd() * 0.3)));
+        rows.push({ name, n, up, down, amt: +(5 + rnd() * 300).toFixed(1), pct, main: false });
+      }
+      return rows.sort((a, b) => b.pct - a.pct);
     })(),
     big_week: DATES.filter((d) => new Date(d).getDay() === 5).at(-1),
     inst_totals: [
