@@ -12,7 +12,7 @@ import { DEFAULT_CFG, activeList, compute, holdings } from './portfolio.js';
 const $ = (s, el = document) => el.querySelector(s);
 let view = $('#view');
 // 網站版本（每次改版時更新）
-export const APP_VERSION = '1.2';
+export const APP_VERSION = '1.2.1';
 let cleanup = [];
 const LWC = window.LightweightCharts;
 
