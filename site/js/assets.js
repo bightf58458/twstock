@@ -1,17 +1,21 @@
 // 「資產」頁：股票記帳（買賣、股利、現金）、庫存、資產與報酬率走勢、損益明細。
 // 紀錄存在 store 的 'pfTx'（逐筆合併同步），設定存在 'pfCfg'，比較標的存在 'pfBench'。
-import { load, loadStock } from './data.js';
+import { load, loadStock, loadUS } from './data.js';
 import { chartOptions } from './chart.js';
 import { cls, esc, fmtNum, fmtPrice, md, ymd } from './format.js';
 import { bindSortBar, dragCell, enableReorder, groupOf, reorderSubset, sortBarHTML, sortCodes } from './sortlist.js';
-import { DEFAULT_CFG, activeList, autoDividends, calcFees, cashFlows, compute, divFee, history, holdings, newId, qtyAt, settle, summary, totalReturn, twr, xirr } from './portfolio.js';
+import { isUS, U } from './market.js';
+import { DEFAULT_CFG, DEFAULT_CFG_US, setMoneyMode, activeList, autoDividends, autoSplits, calcFees, cashFlows, compute, divFee, history, holdings, newId, qtyAt, settle, summary, totalReturn, twr, xirr } from './portfolio.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LWC = window.LightweightCharts;
 const TABS = [['overview', '總覽'], ['hold', '庫存'], ['closed', '已實現損益'], ['detail', '損益明細']];
-const TYPE = { buy: ['買進', 'b'], sell: ['賣出', 's'], div: ['股利', 'd'], cash: ['現金', 'c'] };
-const BENCH = [['TAIEX', '加權指數', '#e2e8f0'], ['0050', '0050', '#3b82f6'], ['006208', '006208', '#14b8a6'], ['0056', '0056', '#a855f7'], ['00878', '00878', '#ec4899'], ['00981A', '00981A', '#84cc16']];
-const money = (v) => (v == null || Number.isNaN(v) ? '-' : Math.round(v).toLocaleString('zh-TW'));
+const TYPE = { buy: ['買進', 'b'], sell: ['賣出', 's'], div: ['股利', 'd'], cash: ['現金', 'c'], split: ['分割／合併', 'p'] };
+// 美股：比較 S&P 500 等指數 ETF（價格報酬）
+const BENCH = isUS ? [['SPY', 'S&P 500（SPY）', '#e2e8f0'], ['QQQ', 'Nasdaq 100（QQQ）', '#3b82f6'], ['DIA', '道瓊（DIA）', '#14b8a6'], ['SOXX', '費城半導體（SOXX）', '#ec4899']] : [['TAIEX', '加權指數', '#e2e8f0'], ['0050', '0050', '#3b82f6'], ['006208', '006208', '#14b8a6'], ['0056', '0056', '#a855f7'], ['00878', '00878', '#ec4899'], ['00981A', '00981A', '#84cc16'], ['SOX', '費城半導體', '#f97316']];
+setMoneyMode(isUS); // 美股金額算到分
+const R = (x) => (isUS ? Math.round(x * 100) / 100 : Math.round(x)); // 輸入的金額：台股到元、美股到分
+const money = (v) => (v == null || Number.isNaN(v) ? '-' : isUS ? (Math.round(v * 100) / 100).toLocaleString('zh-TW', { minimumFractionDigits: Number.isInteger(Math.round(v * 100) / 100) ? 0 : 2, maximumFractionDigits: 2 }) : Math.round(v).toLocaleString('zh-TW'));
 const sMoney = (v) => `<span class="${cls(Math.round(v))}">${v > 0 ? '+' : ''}${money(v)}</span>`;
 const sPct = (v) => `<span class="${cls(v)}">${v > 0 ? '+' : ''}${(v || 0).toFixed(2)}%</span>`;
 const qtyTxt = (q) => `${money(q)} 股`;
@@ -26,7 +30,7 @@ let sample = null; // 範例資料（只在記憶體，不儲存）
 let lastAuto = null; // 最近一次自動登記的股利筆數（顯示提示用）
 
 const coll = () => sample || ctx.store.get('pfTx', {});
-const cfg = () => ({ ...DEFAULT_CFG, ...ctx.store.get('pfCfg', {}) });
+const cfg = () => ({ ...(isUS ? DEFAULT_CFG_US : DEFAULT_CFG), ...ctx.store.get('pfCfg', {}), ...(isUS ? { us: true } : {}) });
 
 function saveRec(rec) {
   if (sample) sample = null; // 開始記帳就離開範例
@@ -52,10 +56,13 @@ async function stocksOf(codes) {
 
 // 依除權息資料自動登記股利；有變動就寫回（範例資料只改記憶體）
 function runAuto(stocks, conf) {
-  if (conf.autoDiv === false) return 0;
-  const divData = Object.fromEntries(Object.entries(stocks).map(([c, s]) => [c, s.div || []]));
   const c = coll();
-  const out = autoDividends(c, divData, conf, today());
+  // 股票分割／合併（美股資料才有）：一律自動處理，股數才會正確
+  const spData = Object.fromEntries(Object.entries(stocks).filter(([, s]) => s.splits?.length).map(([k, s]) => [k, s.splits]));
+  const sp = autoSplits(c, spData, today());
+  const cs = sp.length ? { ...c, ...Object.fromEntries(sp.map((r) => [r.id, r])) } : c;
+  const divData = Object.fromEntries(Object.entries(stocks).map(([k, s]) => [k, s.div || []]));
+  const out = [...sp, ...(conf.autoDiv === false ? [] : autoDividends(cs, divData, conf, today()))];
   if (!out.length) return 0;
   const now = Date.now();
   const next = { ...c };
@@ -93,7 +100,7 @@ export async function renderAssets(c, tab = 'overview') {
   view.innerHTML = `${sample ? '<div class="card notice">目前顯示的是<b>範例資料</b>，不會儲存。按「＋ 記一筆」開始記你自己的帳，範例就會消失。 <button class="btn ghost" id="pf-exit">離開範例</button></div>' : ''}
     ${lastAuto && !sample ? `<div class="card notice">已依除權息資料自動登記 <b>${lastAuto}</b> 筆股利，可到「損益明細」查看或修改。 <button class="btn ghost" id="pf-autook">知道了</button></div>` : ''}
     <section class="card pf-head">
-      <div class="card-h"><h3>我的資產</h3><div class="toolbar"><button class="btn primary" id="pf-add">＋ 記一筆</button><button class="btn ghost" id="pf-cfg" aria-label="設定">⚙ 設定</button></div></div>
+      <div class="card-h"><h3>我的資產${isUS ? '<small class="muted">（美股・美元）</small>' : ''}</h3><div class="toolbar"><button class="btn primary" id="pf-add">＋ 記一筆</button><button class="btn ghost" id="pf-cfg" aria-label="設定">⚙ 設定</button></div></div>
       <div class="pf-total"><small class="muted">${S.hasCash ? '總資產（現金＋股票市值）' : '股票市值'}</small>
         <div><b class="big">${money(S.total)}</b> <span class="pf-today">今日 ${sMoney(S.today)}（${sPct(S.todayPct)}）</span></div></div>
       <div class="stats pf-stats">
@@ -102,7 +109,7 @@ export async function renderAssets(c, tab = 'overview') {
         ${stat('未實現損益', S.unreal)}
         ${stat('已實現損益', S.realized)}
         <div class="stat"><small>累積股利</small><b>${money(S.div)}</b></div>
-        <div class="stat"><small>手續費／證交稅</small><b>${money(S.fees)}</b><small class="muted">／${money(S.taxes)}</small></div>
+        <div class="stat"><small>${isUS ? '手續費' : '手續費／證交稅'}</small><b>${money(S.fees)}</b><small class="muted">／${money(S.taxes)}</small></div>
         ${S.hasCash ? `<div class="stat"><small>交割戶現金</small><b class="${S.cash < 0 ? 'up' : ''}">${money(S.cash)}</b></div><div class="stat"><small>投入本金（入金−出金）</small><b>${money(S.principal)}</b></div>`
           : `<div class="stat"><small>持股成本</small><b>${money(S.cost)}</b></div>`}
       </div>
@@ -122,10 +129,10 @@ export async function renderAssets(c, tab = 'overview') {
 }
 
 function renderEmpty() {
-  ctx.view.innerHTML = `<section class="card"><div class="card-h"><h3>我的資產</h3></div>
+  ctx.view.innerHTML = `<section class="card"><div class="card-h"><h3>我的資產${isUS ? '<small class="muted">（美股・美元）</small>' : ''}</h3></div>
     <div class="pf-empty">
       <p>記下每一筆買進和賣出，這裡會自動算出：</p>
-      <ul><li>目前庫存、平均成本、損益兩平價、未實現損益</li><li>每天的資產走勢、報酬率，並可和大盤、0050 等 ETF 比較</li><li>股利：依證交所、櫃買中心的除權息資料和你當時的持股<b>自動登記</b></li><li>已實現損益、年化報酬率、手續費和證交稅</li></ul>
+      ${isUS ? '<p class="muted">這裡是<b>美股</b>帳本（以美元計），和台股帳本分開記錄。</p>' : ''}<ul><li>目前庫存、平均成本、損益兩平價、未實現損益</li><li>每天的資產走勢、報酬率，並可和${isUS ? ' S&P 500、Nasdaq 100 等指數 ETF' : '大盤、0050 等 ETF'}比較</li><li>股利：依證交所、櫃買中心的除權息資料和你當時的持股<b>自動登記</b></li><li>已實現損益、年化報酬率、手續費和證交稅</li></ul>
       <p class="muted">手續費和證交稅會依你設定的券商折扣自動計算。紀錄會跟著自選股一起跨裝置同步，也包含在「設定 → 匯出」的備份裡。</p>
       <div class="toolbar mt"><button class="btn primary" id="pf-add">＋ 記第一筆</button><button class="btn" id="pf-cash">先登記入金</button><button class="btn ghost" id="pf-demo">看範例</button><button class="btn ghost" id="pf-cfg">⚙ 設定</button></div>
     </div></section>`;
@@ -145,7 +152,7 @@ function renderOverview(body, st) {
   const rest = rows.slice(7).reduce((s, x) => s + x.w, 0);
   const segs = [...top.map((x, i) => ({ n: x.name, w: x.w, mv: x.mv, c: PAL[i] })), ...(rest > 0 ? [{ n: '其他', w: rest, mv: rows.slice(7).reduce((s, x) => s + x.mv, 0), c: '#475569' }] : [])];
   const divs = upcomingDivs(st);
-  const bench = new Set(ctx.store.get('pfBench', ['TAIEX', '0050']));
+  const bench = new Set(ctx.store.get('pfBench', isUS ? ['SPY'] : ['TAIEX', '0050']));
   body.innerHTML = `<section class="card"><div class="card-h"><h3>資產走勢</h3>
       <div class="toolbar"><div class="seg" id="pf-mode"><button data-k="ret" class="on">報酬率</button><button data-k="amt">金額</button></div>
       <div class="seg" id="pf-rng">${[['1M', '1月'], ['3M', '3月'], ['6M', '6月'], ['1Y', '1年'], ['YTD', '今年'], ['ALL', '全部']].map(([k, v]) => `<button data-k="${k}" class="${k === 'ALL' ? 'on' : ''}">${v}</button>`).join('')}</div></div></div>
@@ -158,11 +165,28 @@ function renderOverview(body, st) {
       ${divs.map((d) => `<div class="pf-div"><span><b>${esc(d.name)}</b> <small class="muted">${esc(d.code)}</small></span><span>${esc(md(d.date))} 除${d.stk ? (d.cps ? '權息' : '權') : '息'}</span>
         <span>${d.cps ? `每股 ${+d.cps.toFixed(4)} 元` : ''}${d.stk ? `${d.cps ? '・' : ''}每千股配 ${+d.stk.toFixed(2)} 股` : ''}</span><span>預估 <b>${money(d.est)}</b> 元${d.sh ? `＋${money(d.sh)} 股` : ''}</span></div>`).join('')}</section>` : ''}
     <section class="card"><div class="card-h"><h3>持股比重</h3><small class="muted">依市值</small></div>
-      ${rows.length ? `<div class="pf-bar">${segs.map((x) => `<i style="width:${x.w}%;background:${x.c}" title="${esc(x.n)} ${x.w.toFixed(1)}%"></i>`).join('')}</div>
-      <div class="pf-alloc">${segs.map((x) => `<div><i style="background:${x.c}"></i><span>${esc(x.n)}</span><b>${x.w.toFixed(1)}%</b><small class="muted">${money(x.mv)}</small></div>`).join('')}</div>` : '<div class="muted pad">目前沒有庫存</div>'}
+      ${rows.length ? `<div class="pf-pie-wrap">${pieSVG(segs)}
+      <div class="pf-alloc pf-alloc-pie">${segs.map((x) => `<div><i style="background:${x.c}"></i><span>${esc(x.n)}</span><b>${x.w.toFixed(1)}%</b><small class="muted">${money(x.mv)}</small></div>`).join('')}</div></div>` : '<div class="muted pad">目前沒有庫存</div>'}
     </section>`;
   renderPnl(st);
   drawTrend(st);
+}
+
+// 持股比重圓餅圖（SVG）：從 12 點鐘方向順時針，比例大的在前
+function pieSVG(segs) {
+  const R = 90, C = 100;
+  if (segs.length === 1) return `<svg class="pf-pie" viewBox="0 0 200 200" role="img" aria-label="持股比重圓餅圖"><circle cx="${C}" cy="${C}" r="${R}" fill="${segs[0].c}"><title>${esc(segs[0].n)} 100%</title></circle></svg>`;
+  const tot = segs.reduce((a, x) => a + x.w, 0) || 1;
+  let a0 = -Math.PI / 2;
+  const pt = (a) => `${(C + R * Math.cos(a)).toFixed(2)} ${(C + R * Math.sin(a)).toFixed(2)}`;
+  const paths = segs.map((x) => {
+    const a1 = a0 + (x.w / tot) * Math.PI * 2;
+    const d = `M${C} ${C} L${pt(a0)} A${R} ${R} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${pt(a1)}Z`;
+    const mid = (a0 + a1) / 2, lab = x.w >= 6 ? `<text x="${(C + R * 0.62 * Math.cos(mid)).toFixed(1)}" y="${(C + R * 0.62 * Math.sin(mid)).toFixed(1)}">${x.w.toFixed(0)}%</text>` : '';
+    a0 = a1;
+    return `<g><path d="${d}" fill="${x.c}"><title>${esc(x.n)} ${x.w.toFixed(1)}%</title></path>${lab}</g>`;
+  });
+  return `<svg class="pf-pie" viewBox="0 0 200 200" role="img" aria-label="持股比重圓餅圖">${paths.join('')}</svg>`;
 }
 
 // 未來的除權息（個股資料裡的預告；沒有時退回重大訊息日程）
@@ -198,7 +222,8 @@ async function drawTrend(st) {
   const loadBench = async (k) => {
     if (benchData[k]) return benchData[k];
     try {
-      if (k === 'TAIEX') { const { rows } = await load('index/TAIEX.json'); benchData[k] = new Map(rows.map((r) => [r[0], r[4]])); }
+      if (k === 'SOX') { const { rows } = await loadUS('index/SOXX.json'); benchData[k] = new Map(rows.map((r) => [r[0], r[4]])); } // 費半：以 SOXX 代表，資料在私人儲存庫
+      else if (k === 'TAIEX') { const { rows } = await load('index/TAIEX.json'); benchData[k] = new Map(rows.map((r) => [r[0], r[4]])); }
       else { const s = await loadStock(k); benchData[k] = new Map(totalReturn(s._rows.map((r) => [r.date, r.close]), s.div || [])); }
     } catch { benchData[k] = new Map(); }
     return benchData[k];
@@ -256,7 +281,8 @@ async function drawTrend(st) {
         const f = (v) => (v == null ? '-' : `<span class="${cls(v)}">${v > 0 ? '+' : ''}${v.toFixed(2)}%</span>`);
         leg.innerHTML = `<span>${ymd(d)}</span><span><i class="dot" style="background:#f5a524"></i>我的 <b>${f(vals.mine.get(d))}</b></span>${on.map(([k, n, c]) => `<span><i class="dot" style="background:${c}"></i>${n} ${f(vals[k]?.get(d))}</span>`).join('')}`;
       };
-      $('#pf-note').textContent = '以時間加權報酬率計算（排除入金、加碼等資金進出的影響），可直接和大盤比較；起點為所選期間的第一天。加權指數為價格指數（不含息），ETF 以含息報酬計算。';
+      $('#pf-note').textContent = '以時間加權報酬率計算（排除入金、加碼等資金進出的影響），可直接和大盤比較；起點為所選期間的第一天。加權指數為價格指數（不含息），ETF 以含息報酬計算。'
+        + (isUS ? '' : on.some(([k]) => k === 'SOX') ? (vals.SOX ? '費城半導體以 SOXX 價格代表（美國收盤，依日期對齊）。' : '費城半導體需要先完成「設定 → 美股資料」才有資料。') : '');
     }
     chart.timeScale().fitContent();
     showAt(null);
@@ -302,7 +328,7 @@ function renderPnl(st) {
         <div class="stat"><small>已實現損益</small><b class="${cls(rp)}">${rp > 0 ? '+' : ''}${money(rp)}</b><small class="muted">${R.length} 筆賣出・勝率 ${R.length ? Math.round((win / R.length) * 100) : 0}%</small></div>
         <div class="stat"><small>股利收入（扣除費用）</small><b>${money(dv)}</b><small class="muted">${D.length} 筆</small></div>
         <div class="stat"><small>合計</small><b class="${cls(rp + dv)}">${rp + dv > 0 ? '+' : ''}${money(rp + dv)}</b></div>
-        <div class="stat"><small>手續費／證交稅</small><b>${money(fee)}</b><small class="muted">／${money(tax)}</small></div></div>
+        <div class="stat"><small>${isUS ? '手續費' : '手續費／證交稅'}</small><b>${money(fee)}</b><small class="muted">／${money(tax)}</small></div></div>
       ${ms.length ? `<h4>每月（已實現＋股利）</h4><div class="pf-months">${ms.map((m) => { const v = tot(m); return `<div title="${m}：${money(v)}">${v ? `<em class="${cls(v)}">${Math.abs(v) >= 1e4 ? (v / 1e4).toFixed(1) + '萬' : money(v)}</em>` : ''}<span class="${v >= 0 ? 'up-bg' : 'down-bg'}" style="height:${v ? Math.max(3, (Math.abs(v) / mx) * 80) : 0}%"></span><small>${+m.slice(5)}月</small></div>`; }).join('')}</div>` : ''}
       <p class="muted pad-s">每筆明細在「損益明細」分頁。</p>`;
   };
@@ -432,7 +458,8 @@ function renderClosed(body, st) {
 
 // ---------------- 損益明細（所有紀錄＋每筆賣出損益） ----------------
 function logRow(t, pnlOf) {
-  const [tn, tc] = TYPE[t.type];
+  const [tn0, tc] = TYPE[t.type];
+  const tn = t.type === 'split' ? (t.sto < t.sfrom ? '合併' : '分割') : tn0;
   let main = '', amt = 0, extra = '';
   if (t.type === 'buy' || t.type === 'sell') {
     main = `${qtyTxt(t.qty)} × ${fmtPrice(t.price)}${t.dt ? '（當沖）' : ''}・費 ${money(t.fee || 0)}${t.tax ? `・稅 ${money(t.tax)}` : ''}`;
@@ -440,12 +467,14 @@ function logRow(t, pnlOf) {
     const r = pnlOf?.get(t.id);
     if (r) extra = `<small>損益 ${sMoney(r.pnl)}（${sPct(r.pct)}）</small>`;
   } else if (t.type === 'div') {
-    main = [t.dps ? `每股 ${+t.dps.toFixed(4)} 元 × ${money(t.hq)} 股` : '', t.cash && !t.dps ? `現金 ${money(t.cash)}` : '', t.sh ? `配股 ${money(t.sh)} 股` : '', t.fee ? `費用 ${money(t.fee)}` : ''].filter(Boolean).join('・');
+    main = [t.dps ? `每股 ${+t.dps.toFixed(4)} ${U.cur} × ${qtyTxt(t.hq)}` : '', t.cash && !t.dps ? `現金 ${money(t.cash)}` : '', t.sh ? `配股 ${money(t.sh)} 股` : '', t.fee ? `${isUS ? '預扣稅' : '費用'} ${money(t.fee)}` : ''].filter(Boolean).join('・');
     amt = (t.cash || 0) - (t.fee || 0);
+  } else if (t.type === 'split') {
+    main = `${t.sto > t.sfrom ? '分割' : '合併'} ${+t.sfrom} 股 → ${+t.sto} 股${t.after != null ? `・持股 ${qtyTxt(t.before)} → ${qtyTxt(t.after)}` : ''}`;
   } else { main = t.amount >= 0 ? '入金' : '出金'; amt = t.amount; }
   return `<div class="pf-row" data-id="${esc(t.id)}"><span class="muted">${esc(md(t.date))}</span><span class="pft ${tc}">${tn}</span>
     <span class="pf-main"><b>${t.code ? esc(t.name || t.code) : esc(t.note || '交割戶')}${t.auto ? ' <span class="pf-auto">自動</span>' : ''}</b><small class="muted">${main}${t.code && t.note ? '・' + esc(t.note) : ''}</small></span>
-    <span class="pf-amt"><b class="${amt > 0 ? 'up' : amt < 0 ? 'down' : ''}">${amt > 0 ? '+' : ''}${money(amt)}</b>${extra}</span></div>`;
+    <span class="pf-amt">${t.type === 'split' ? '<b class="muted">—</b>' : `<b class="${amt > 0 ? 'up' : amt < 0 ? 'down' : ''}">${amt > 0 ? '+' : ''}${money(amt)}</b>`}${extra}</span></div>`;
 }
 
 function renderDetail(body, st) {
@@ -467,7 +496,7 @@ function renderDetail(body, st) {
     const rp = xs.reduce((s, t) => s + (pnlOf.get(t.id)?.pnl || 0), 0);
     const dv = xs.filter((t) => t.type === 'div').reduce((s, t) => s + (t.cash || 0) - (t.fee || 0), 0);
     const fee = xs.reduce((s, t) => s + (t.type === 'div' ? 0 : t.fee || 0), 0), tax = xs.reduce((s, t) => s + (t.tax || 0), 0);
-    $('#pf-sum').innerHTML = `<span>${xs.length} 筆</span><span>已實現 ${sMoney(rp)}</span><span>股利 <b>${money(dv)}</b></span><span>手續費 <b>${money(fee)}</b></span><span>證交稅 <b>${money(tax)}</b></span>`;
+    $('#pf-sum').innerHTML = `<span>${xs.length} 筆</span><span>已實現 ${sMoney(rp)}</span><span>股利 <b>${money(dv)}</b></span><span>手續費 <b>${money(fee)}</b></span>${isUS ? `<span>股利預扣稅 <b>${money(xs.reduce((a, t) => a + (t.type === 'div' ? t.fee || 0 : 0), 0))}</b></span>` : `<span>證交稅 <b>${money(tax)}</b></span>`}`;
     const byM = {};
     for (const t of xs) (byM[t.date.slice(0, 7)] ??= []).push(t);
     $('#pf-list').innerHTML = xs.length ? Object.entries(byM).map(([m, a]) => `<h4 class="pf-month">${m.replace('-', ' 年 ')} 月</h4><div class="pf-log">${a.map((t) => logRow(t, pnlOf)).join('')}</div>`).join('') : '<div class="muted pad">沒有符合的紀錄</div>';
@@ -490,13 +519,30 @@ function modal(html) {
   return box;
 }
 
+// 分割／合併紀錄：只能查看或刪除（股數由比例自動計算）
+function openSplit(rec, st) {
+  const info = st?.res?.splits?.find((x) => x.id === rec.id);
+  const box = modal(`<div class="card-h"><h3>${esc(rec.name || rec.code)} <small class="muted">${esc(rec.code)}</small></h3><button class="x" data-close aria-label="關閉">✕</button></div>
+    <div class="kv"><span>生效日 <b>${esc(ymd(rec.date))}</b></span><span>比例 <b>${+rec.sfrom} → ${+rec.sto}</b>（${rec.sto > rec.sfrom ? '股票分割' : '股票合併（反分割）'}）</span>
+      ${info ? `<span>持股 <b>${qtyTxt(info.before)} → ${qtyTxt(info.after)}</b></span>` : ''}</div>
+    <p class="pf-autonote">這筆是依分割資料<b>自動登記</b>的：持股依比例調整，總成本不變，所以平均成本會跟著變。合併後若有不足一股的零股，券商通常會以現金買回，請另外登記一筆賣出。</p>
+    <div class="modal-act"><button class="btn ghost danger" id="sp-del">刪除</button><button class="btn" data-close>關閉</button></div>`);
+  $('#sp-del', box).addEventListener('click', () => {
+    if (!confirm('確定刪除這筆分割紀錄？刪除後不會再自動加回，持股會以未分割的股數計算。')) return;
+    if (sample) { delete sample[rec.id]; } else delRec(rec.id);
+    box.remove();
+    ctx.rerender();
+  });
+}
+
 function openForm(init, st) {
   if (!init) return;
+  if (init.type === 'split' && init.auto) return openSplit(init, st);
   const editing = !!init.id;
   const rec = { date: today(), ...init };
   const q = st.q || {};
   let type = rec.type;
-  let unit = rec.qty && rec.qty % 1000 ? 'sh' : 'lot';
+  let unit = isUS || (rec.qty && rec.qty % 1000) ? 'sh' : 'lot';
   const codeOpts = Object.entries(q).map(([c, v]) => `<option value="${esc(c)} ${esc(v[0])}">`).join('');
   const box = modal(`<div class="card-h"><h3>${editing ? '修改紀錄' : '記一筆'}</h3><button class="x" data-close aria-label="關閉">✕</button></div>
     ${editing ? '' : `<div class="seg pf-type" id="f-type">${Object.entries(TYPE).map(([k, [n]]) => `<button type="button" data-k="${k}" class="${k === type ? 'on' : ''}">${n}</button>`).join('')}</div>`}
@@ -512,24 +558,29 @@ function openForm(init, st) {
     form.innerHTML = `
       <label>日期<input type="date" id="f-date" value="${esc(rec.date)}" required></label>
       ${type !== 'cash' ? `<label>股票<input id="f-code" list="pf-codes" value="${esc(codeVal)}" placeholder="輸入代號或名稱" required autocapitalize="off" spellcheck="false"><datalist id="pf-codes">${codeOpts}</datalist><small class="muted" id="f-held"></small></label>` : ''}
-      ${isTrade ? `<div class="pf-qty"><label>數量<input type="number" id="f-qty" min="1" step="1" inputmode="numeric" required value="${rec.qty ? (unit === 'lot' ? rec.qty / 1000 : rec.qty) : ''}"></label>
-          <div class="seg" id="f-unit"><button type="button" data-k="lot" class="${unit === 'lot' ? 'on' : ''}">張</button><button type="button" data-k="sh" class="${unit === 'sh' ? 'on' : ''}">股（零股）</button></div>
+      ${isTrade ? `<div class="pf-qty"><label>數量${isUS ? '（股）' : ''}<input type="number" id="f-qty" min="${isUS ? '0.0001' : '1'}" step="${isUS ? 'any' : '1'}" inputmode="decimal" required value="${rec.qty ? (unit === 'lot' ? rec.qty / 1000 : rec.qty) : ''}"></label>
+          ${isUS ? '' : `<div class="seg" id="f-unit"><button type="button" data-k="lot" class="${unit === 'lot' ? 'on' : ''}">張</button><button type="button" data-k="sh" class="${unit === 'sh' ? 'on' : ''}">股（零股）</button></div>`}
           ${type === 'sell' ? '<button type="button" class="btn ghost" id="f-all">全部賣出</button>' : ''}</div>
         <label>成交價<input type="number" id="f-price" min="0" step="0.01" inputmode="decimal" required value="${rec.price ?? ''}"></label>
-        ${type === 'sell' ? `<label class="chk"><input type="checkbox" id="f-dt" ${rec.dt ? 'checked' : ''}> 當沖（證交稅減半）</label>` : ''}
-        <div class="pf-two"><label>手續費<input type="number" id="f-fee" min="0" step="1" inputmode="numeric" value="${rec.fee ?? ''}"></label>
-          ${type === 'sell' ? `<label>證交稅<input type="number" id="f-tax" min="0" step="1" inputmode="numeric" value="${rec.tax ?? ''}"></label>` : ''}</div>
+        ${type === 'sell' && !isUS ? `<label class="chk"><input type="checkbox" id="f-dt" ${rec.dt ? 'checked' : ''}> 當沖（證交稅減半）</label>` : ''}
+        <div class="pf-two"><label>手續費${isUS ? '（美元）' : ''}<input type="number" id="f-fee" min="0" step="${isUS ? '0.01' : '1'}" inputmode="decimal" value="${rec.fee ?? ''}"></label>
+          ${type === 'sell' && !isUS ? `<label>證交稅<input type="number" id="f-tax" min="0" step="1" inputmode="numeric" value="${rec.tax ?? ''}"></label>` : ''}</div>
         <p class="pf-calc" id="f-calc"></p>` : ''}
       ${type === 'div' ? `<div class="pf-two"><label>除權息前持有股數<input type="number" id="f-hq" min="0" step="1" inputmode="numeric" value="${rec.hq ?? ''}"></label>
-          <label>每股現金股利（元）<input type="number" id="f-dps" min="0" step="0.0001" inputmode="decimal" value="${rec.dps ?? ''}"></label></div>
-        <div class="pf-two"><label>現金股利合計（元）<input type="number" id="f-cash" min="0" step="1" inputmode="numeric" value="${rec.cash ?? ''}"></label>
-          <label>每股股票股利（元）<input type="number" id="f-sps" min="0" step="0.0001" inputmode="decimal" value="${rec.sps ?? ''}"></label></div>
+          <label>每股現金股利（${U.cur}）<input type="number" id="f-dps" min="0" step="0.0001" inputmode="decimal" value="${rec.dps ?? ''}"></label></div>
+        <div class="pf-two"><label>現金股利合計（${U.cur}）<input type="number" id="f-cash" min="0" step="${isUS ? '0.01' : '1'}" inputmode="numeric" value="${rec.cash ?? ''}"></label>
+          <label>每股股票股利（${U.cur}）<input type="number" id="f-sps" min="0" step="0.0001" inputmode="decimal" value="${rec.sps ?? ''}"></label></div>
         <div class="pf-two"><label>配股股數<input type="number" id="f-sh" min="0" step="1" inputmode="numeric" value="${rec.sh ?? ''}"></label>
-          <label>費用（匯費、二代健保）<input type="number" id="f-fee" min="0" step="1" inputmode="numeric" value="${rec.fee ?? ''}"></label></div>
-        <p class="muted pad-s">填持股與每股股利會自動算出合計與配股（每股股票股利 1 元＝每千股配 100 股）。費用含匯費（可在設定調整），單次股利達 2 萬元另預估 2.11% 二代健保補充保費；實際金額以入帳為準，可直接修改。一般不需要手動登記：除權息日過後會依交易所資料自動登記。</p>` : ''}
+          <label>${isUS ? '預扣稅與費用' : '費用（匯費、二代健保）'}<input type="number" id="f-fee" min="0" step="${isUS ? '0.01' : '1'}" inputmode="numeric" value="${rec.fee ?? ''}"></label></div>
+        ${isUS ? '<p class="muted pad-s">填持股與每股股利會自動算出合計；台灣居民的美股現金股利通常會被預扣 30% 稅（可在設定調整比例），實際金額以入帳為準，可直接修改。</p>' : `<p class="muted pad-s">填持股與每股股利會自動算出合計與配股（每股股票股利 1 元＝每千股配 100 股）。費用含匯費（可在設定調整），單次股利達 2 萬元另預估 2.11% 二代健保補充保費；實際金額以入帳為準，可直接修改。一般不需要手動登記：除權息日過後會依交易所資料自動登記。</p>`}` : ''}
       ${type === 'cash' ? `<div class="seg" id="f-dir"><button type="button" data-k="in" class="${(rec.amount ?? 1) >= 0 ? 'on' : ''}">入金</button><button type="button" data-k="out" class="${(rec.amount ?? 1) < 0 ? 'on' : ''}">出金</button></div>
-        <label>金額（元）<input type="number" id="f-amt" min="1" step="1" inputmode="numeric" required value="${rec.amount ? Math.abs(rec.amount) : ''}"></label>
+        <label>金額（${U.cur}）<input type="number" id="f-amt" min="${isUS ? '0.01' : '1'}" step="${isUS ? '0.01' : '1'}" inputmode="numeric" required value="${rec.amount ? Math.abs(rec.amount) : ''}"></label>
         <p class="muted pad-s">登記交割戶的入金與出金後，總資產會改為「現金＋股票市值」，並以投入本金計算報酬率。</p>` : ''}
+      ${type === 'split' ? `<div class="pf-two"><label>分割前（股）<input type="number" id="f-sf" min="0.0001" step="any" inputmode="decimal" value="${rec.sfrom ?? ''}" placeholder="例如 1"></label>
+          <label>分割後（股）<input type="number" id="f-st" min="0.0001" step="any" inputmode="decimal" value="${rec.sto ?? ''}" placeholder="例如 10"></label></div>
+        <label>或直接填處理後的持股<input type="number" id="f-after" min="0" step="any" inputmode="decimal" placeholder="不知道比例時，填券商帳戶顯示的新股數"></label>
+        <p class="pf-calc" id="f-sp"></p>
+        <p class="muted pad-s">股票分割：1 股變 10 股，填「1 → 10」。股票合併（反分割、台股減資換發）：10 股併成 1 股，填「10 → 1」。總成本不變、平均成本跟著調整。${isUS ? '美股的分割與合併會依資料<b>自動登記</b>，通常不需要手動記；資料漏掉或比例特殊時才用這裡。' : ''}減資退還的現金請另外記一筆「股利」的現金部分。</p>` : ''}
       <label>備註<input id="f-note" value="${esc(rec.note || '')}" placeholder="選填"></label>
       <p class="err pad-s" id="f-err"></p>
       <div class="modal-act">${editing ? '<button type="button" class="btn ghost danger" id="f-del">刪除</button>' : ''}<button type="button" class="btn" data-close>取消</button><button class="btn primary" type="submit">儲存</button></div>`;
@@ -557,9 +608,13 @@ function openForm(init, st) {
       const price = num('#f-price') || 0;
       const f = calcFees(cfg(), { side: type, code, price, qty, dayTrade: $('#f-dt', form)?.checked });
       if (!feeDirty) $('#f-fee', form).value = f.amt ? f.fee : '';
-      if (type === 'sell' && !taxDirty) $('#f-tax', form).value = f.amt ? f.tax : '';
+      if (type === 'sell' && !taxDirty && $('#f-tax', form)) $('#f-tax', form).value = f.amt ? f.tax : '';
       const t = { type, qty, price, fee: num('#f-fee') || 0, tax: num('#f-tax') || 0 };
       $('#f-calc', form).innerHTML = qty && price ? `成交金額 <b>${money(price * qty)}</b>・${type === 'buy' ? '應付' : '應收'} <b>${money(Math.abs(settle(t)))}</b> 元` : '';
+    } else if (type === 'split') {
+      const h = held(code, addDays(date || today(), -1));
+      const sf = num('#f-sf'), stv = num('#f-st');
+      $('#f-sp', form).innerHTML = h && sf && stv ? `持股 <b>${qtyTxt(h)}</b> → <b>${qtyTxt(+(h * stv / sf).toFixed(6))}</b>` : h ? `生效日前持股 <b>${qtyTxt(h)}</b>` : '';
     } else if (type === 'div') {
       const hq = num('#f-hq'), dps = num('#f-dps'), sps = num('#f-sps');
       if (!cashDirty && hq != null && dps != null) $('#f-cash', form).value = Math.round(hq * dps);
@@ -576,6 +631,11 @@ function openForm(init, st) {
       if (id === 'f-tax') taxDirty = true;
       if (id === 'f-cash') cashDirty = true;
       if (id === 'f-sh') shDirty = true;
+      if (id === 'f-after') { // 直接填新股數 → 換算成比例
+        const h = held(parseCode(), addDays($('#f-date', form).value || today(), -1)), a = num('#f-after');
+        if (h && a) { $('#f-sf', form).value = h; $('#f-st', form).value = a; }
+      }
+      if (id === 'f-sf' || id === 'f-st') $('#f-after', form).value = '';
       if ((id === 'f-code' || id === 'f-date') && type === 'div' && !editing) { const c = parseCode(); if (c) $('#f-hq', form).value = held(c, addDays($('#f-date', form).value || today(), -1)) || held(c, '9999'); }
       recalc();
     }));
@@ -593,7 +653,7 @@ function openForm(init, st) {
     $('#f-all', form)?.addEventListener('click', () => {
       const h = held(parseCode(), $('#f-date', form).value);
       if (!h) return;
-      unit = h % 1000 ? 'sh' : 'lot';
+      unit = isUS || h % 1000 ? 'sh' : 'lot';
       form.querySelectorAll('#f-unit button').forEach((b) => b.classList.toggle('on', b.dataset.k === unit));
       $('#f-qty', form).value = unit === 'lot' ? h / 1000 : h;
       recalc();
@@ -629,26 +689,31 @@ function openForm(init, st) {
       if (!out.code) return err('請填股票代號');
       out.name = nameOf(out.code) || out.code;
     }
+    if (type === 'split') {
+      out.sfrom = num('#f-sf'); out.sto = num('#f-st');
+      if (!out.sfrom || !out.sto || out.sfrom <= 0 || out.sto <= 0) return err('請填分割前與分割後的股數比例，或直接填處理後的持股');
+      if (!held(out.code, addDays(out.date, -1))) return err(`${ymd(out.date)} 前沒有持有這檔股票`);
+    }
     if (type === 'buy' || type === 'sell') {
-      out.qty = Math.round((num('#f-qty') || 0) * (unit === 'lot' ? 1000 : 1));
+      out.qty = isUS ? Math.round((num('#f-qty') || 0) * 1e4) / 1e4 : Math.round((num('#f-qty') || 0) * (unit === 'lot' ? 1000 : 1));
       out.price = num('#f-price');
       if (!out.qty || out.qty <= 0) return err('請填數量');
       if (!out.price || out.price <= 0) return err('請填成交價');
-      out.fee = Math.round(num('#f-fee') || 0);
+      out.fee = R(num('#f-fee') || 0);
       if (type === 'sell') {
-        out.tax = Math.round(num('#f-tax') || 0);
-        if ($('#f-dt', form).checked) out.dt = 1;
+        out.tax = R(num('#f-tax') || 0);
+        if ($('#f-dt', form)?.checked) out.dt = 1;
         const h = held(out.code, out.date);
         if (out.qty > h) return err(`賣出股數超過 ${ymd(out.date)} 時的持股（${money(h)} 股）。若是先賣後買的當沖，請先記買進。`);
       }
     } else if (type === 'div') {
-      out.cash = Math.round(num('#f-cash') || 0);
+      out.cash = R(num('#f-cash') || 0);
       out.sh = Math.round(num('#f-sh') || 0);
-      out.fee = Math.round(num('#f-fee') || 0);
+      out.fee = R(num('#f-fee') || 0);
       for (const k of ['hq', 'dps', 'sps']) { const v = num('#f-' + k); if (v != null) out[k] = v; }
       if (!out.cash && !out.sh) return err('請填現金股利或配股股數');
-    } else {
-      const a = Math.round(num('#f-amt') || 0);
+    } else if (type === 'cash') {
+      const a = R(num('#f-amt') || 0);
       if (!a) return err('請填金額');
       out.amount = $('#f-dir .on', form).dataset.k === 'out' ? -a : a;
     }
@@ -661,7 +726,28 @@ function openForm(init, st) {
   setTimeout(() => (editing ? null : (type === 'cash' ? $('#f-amt', form) : $('#f-code', form))?.focus()), 50);
 }
 
+function openCfgUS() {
+  const c = cfg();
+  const box = modal(`<div class="card-h"><h3>美股帳本設定</h3><button class="x" data-close aria-label="關閉">✕</button></div>
+    <form class="form" id="cfg-form">
+      <div class="pf-two"><label>手續費率（%）<input type="number" id="c-rate" min="0" max="5" step="0.001" inputmode="decimal" value="${c.feeRate ?? 0}"><small class="muted">例如複委託 0.1% 填 0.1；美國券商零手續費填 0。</small></label>
+        <label>最低手續費（美元／筆）<input type="number" id="c-min" min="0" step="0.01" inputmode="decimal" value="${c.minFee ?? 0}"></label></div>
+      <label>股利預扣稅率（%）<input type="number" id="c-dtax" min="0" max="100" step="1" value="${c.divTax ?? 30}"><small class="muted">台灣居民的美股現金股利一般預扣 30%。</small></label>
+      <label class="chk"><input type="checkbox" id="c-auto" ${c.autoDiv !== false ? 'checked' : ''}> 依配息資料自動登記股利（並扣除預扣稅）</label>
+      <label class="chk"><input type="checkbox" id="c-net" ${c.netUnreal ? 'checked' : ''}> 未實現損益扣除預估的賣出手續費</label>
+      <p class="muted pad-s">美股帳本以美元計，和台股帳本分開。預設零手續費；手續費設定只影響之後新增的紀錄，以及未實現損益的試算。股票分割／合併會自動調整持股股數。</p>
+      <div class="modal-act"><button type="button" class="btn" data-close>取消</button><button class="btn primary">儲存</button></div></form>`);
+  $('#cfg-form', box).addEventListener('submit', (e) => {
+    e.preventDefault();
+    ctx.store.set('pfCfg', { us: true, feeRate: Math.max(0, +$('#c-rate', box).value || 0), minFee: Math.max(0, +$('#c-min', box).value || 0),
+      divTax: Math.min(100, Math.max(0, +$('#c-dtax', box).value || 0)), netUnreal: $('#c-net', box).checked, autoDiv: $('#c-auto', box).checked });
+    box.remove();
+    ctx.rerender();
+  });
+}
+
 function openCfg() {
+  if (isUS) return openCfgUS();
   const c = cfg();
   const box = modal(`<div class="card-h"><h3>資產設定</h3><button class="x" data-close aria-label="關閉">✕</button></div>
     <form class="form" id="cfg-form">
@@ -683,7 +769,31 @@ function openCfg() {
 }
 
 // ---------------- 範例 ----------------
+async function buildSampleUS() {
+  // 示範：NVDA、WMT 買在分割前（買進價為當時的實際價格，之後自動登記分割）
+  const plan = [['AAPL', 260, 40], ['SPY', 235, 20], ['NVDA', 215, 6], ['MSFT', 150, 10], ['WMT', 200, 30], ['AAPL', 90, 15]];
+  const stk = {};
+  for (const c of new Set([...plan.map((p) => p[0]), 'TSLA'])) { try { stk[c] = await loadStock(c); } catch { /* 略過 */ } }
+  const q = await quoteMap();
+  const out = {};
+  let n = 0;
+  const add = (r) => { const id = 'demo' + n++; out[id] = { id, u: 1, c: n, ...r }; };
+  const at = (c, back) => { const R = stk[c]?._rows; if (!R?.length) return null; return R[Math.max(0, R.length - 1 - back)]; };
+  // 股價是分割調整後的；換回當時的實際價格
+  const raw = (c, r) => +(r.close * (stk[c]?.splits || []).reduce((m, [d, f, t]) => (d > r.date ? m * (t / f) : m), 1)).toFixed(2);
+  const first = at('AAPL', 270);
+  if (!first) return {};
+  add({ type: 'cash', date: first.date, amount: 50000, note: '匯入美股帳戶' });
+  for (const [code, back, qty] of plan) { const r = at(code, back); if (r) add({ type: 'buy', date: r.date, code, name: q[code]?.[0] || code, qty, price: raw(code, r), fee: 0 }); }
+  for (const [back, side, qty] of [[200, 'buy', 25], [40, 'sell', 25]]) {
+    const r = at('TSLA', back); if (r) add({ type: side, date: r.date, code: 'TSLA', name: q.TSLA?.[0] || 'TSLA', qty, price: raw('TSLA', r), fee: 0, ...(side === 'sell' ? { tax: 0 } : {}) });
+  }
+  // 股利與分割由示範資料自動登記
+  return out;
+}
+
 async function buildSample() {
+  if (isUS) return buildSampleUS();
   const plan = [['2330', 260, 1000], ['0050', 235, 2000], ['2317', 215, 3000], ['2454', 150, 100], ['2330', 90, 500]];
   const rowsOf = {};
   for (const c of new Set(plan.map((p) => p[0]))) { try { rowsOf[c] = (await loadStock(c))._rows; } catch { /* 略過 */ } }

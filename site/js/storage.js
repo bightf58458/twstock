@@ -7,6 +7,7 @@
 // 3. 改版若要更改既有資料的名稱或格式：SCHEMA 加 1，並在 MIGRATIONS 寫一個轉換函式，
 //    把舊格式轉成新格式。開啟網站、從雲端拉取、匯入舊備份時都會自動套用，舊資料不會不見。
 // 4. 不認得的資料（例如較新版本才有的設定）一律原樣保留，不刪除。
+// 6. 台股、美股各自一份的資料，美股名稱加「@us」（見 market.js 的 PER_MARKET），一樣自動同步。
 // 5. 會在多台裝置各自新增的「紀錄清單」（例如資產記帳），存成 { id: 紀錄 }，每筆帶 u（最後修改時間），
 //    刪除時保留 { id, u, del: 1 }，並把名稱加進 COLLECTIONS → 同步、匯入時逐筆合併，兩台裝置各記一筆都不會互相蓋掉。
 
@@ -17,7 +18,7 @@ export const SCHEMA = 1;
 export const LOCAL_ONLY = new Set(['syncCfg', 'syncTs', 'syncAt', 'schema']);
 
 // 逐筆合併的紀錄清單
-export const COLLECTIONS = new Set(['pfTx']);
+export const COLLECTIONS = new Set(['pfTx', 'pfTx@us']); // 美股記帳存在 'pfTx@us'（見 market.js）
 export function mergeColl(a, b) {
   const out = { ...(a || {}) };
   for (const [id, r] of Object.entries(b || {})) {

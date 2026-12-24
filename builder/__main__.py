@@ -4,6 +4,7 @@ python -m builder update --days 5        抓最近 5 個交易日（每日排程
 python -m builder update --days 250      第一次：回補約一年
 python -m builder export --out site      匯出網站 JSON 到 site/data
 python -m builder all --days 5 --out site
+python -m builder us --days 5 --out out   美股（在私人儲存庫的 workflow 執行，需要 MASSIVE_API_KEY）
 """
 import argparse
 import logging
@@ -17,12 +18,22 @@ from .config import SITE_DIR, TDCC_BACKFILL_SECONDS
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     p = argparse.ArgumentParser(prog="builder")
-    p.add_argument("cmd", choices=["update", "export", "all"])
+    p.add_argument("cmd", choices=["update", "export", "all", "us", "us-export"])
     p.add_argument("--days", type=int, default=5)
     p.add_argument("--tdcc-seconds", type=int, default=TDCC_BACKFILL_SECONDS)
     p.add_argument("--out", type=Path, default=SITE_DIR)
     p.add_argument("--max-minutes", type=int, default=None, help="抓資料最多花幾分鐘，時間到就停，下次接續")
     a = p.parse_args()
+
+    if a.cmd in ("us", "us-export"):
+        from . import us
+        try:
+            if a.cmd == "us":
+                us.run(a.days, a.max_minutes)
+            us.export(a.out)
+        finally:
+            us.close()
+        return
 
     errs = []
     if a.cmd in ("update", "all"):

@@ -1,3 +1,6 @@
+import { demoUS } from './demo-us.js';
+import { MKT } from './market.js';
+
 // 示範資料：網站還沒有真實資料（例如本機直接開啟或預覽）時使用。所有數字皆為隨機產生，不代表真實行情。
 
 const STOCKS = [
@@ -383,7 +386,8 @@ function events() {
   };
 }
 
-export function demo(path) {
+export function demo(path, mkt) {
+  if ((mkt || MKT) === 'us') return demoUS(path);
   let m;
   if (path === 'meta.json') return { updated: new Date().toISOString().slice(0, 16), latest: DATES.at(-1), stocks: STOCKS.length, demo: true };
   if (path === 'quotes.json') return quotes();

@@ -1,18 +1,20 @@
-import { demoMode, getMeta, load, loadStock } from './data.js';
+import { demoMode, getMeta, load, loadStock, loadTW, usDataError } from './data.js';
 import * as sync from './sync.js';
 import { raw, upgradeLocal } from './storage.js';
+import { DEFAULT_WATCH, MKT, U, isUS, mkKey } from './market.js';
 import { KChart, PANES, chartOptions, maButtons } from './chart.js';
 import { getParams, openParams, paramSummary } from './params.js';
 import { aggregate, kd, sma } from './indicators.js';
 import { cls, esc, fmtNum, fmtPrice, fmtSigned, fmtVol, fmtYi, md, ymd } from './format.js';
 import { renderAssets } from './assets.js';
+import { renderChipsUS, renderEventsUS, renderFundUS } from './us-stock.js';
 import { bindSortBar, dragCell, enableReorder, groupOf, reorderSubset, sortBarHTML, sortCodes } from './sortlist.js';
 import { DEFAULT_CFG, activeList, compute, holdings } from './portfolio.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 let view = $('#view');
 // 網站版本（每次改版時更新）
-export const APP_VERSION = '1.2';
+export const APP_VERSION = '1.3';
 let cleanup = [];
 const LWC = window.LightweightCharts;
 
@@ -20,17 +22,18 @@ const LWC = window.LightweightCharts;
 // 使用者資料一律經由 store 讀寫：自動納入跨裝置同步與匯出／匯入（規則見 storage.js）
 upgradeLocal(); // 舊版格式的資料先轉成目前格式
 const store = {
-  get(k, d) { const v = raw.get(k, d); return v ?? d; },
-  set(k, v) { raw.set(k, v); sync.localChanged(k); },
+  // 自選、資產等依市場分開存（美股名稱加 @us，見 market.js）
+  get(k, d) { const v = raw.get(mkKey(k), d); return v ?? d; },
+  set(k, v) { raw.set(mkKey(k), v); sync.localChanged(mkKey(k)); },
 };
-let watch = store.get('watch', ['2330', '2317', '2454', '0050', '6488']);
+let watch = store.get('watch', DEFAULT_WATCH);
 const inWatch = (c) => watch.includes(c);
 function toggleWatch(c) { watch = inWatch(c) ? watch.filter((x) => x !== c) : [...watch, c]; store.set('watch', watch); renderSide(); }
 
 // ---------------- 工具 ----------------
 const go = (h) => (location.hash = h);
 const errorBox = (e) => `<div class="card error">讀取失敗：${esc(e.message || e)}</div>`;
-const mkTag = (m) => (m === 'tpex' ? '<span class="tag otc">上櫃</span>' : '<span class="tag">上市</span>');
+const mkTag = (m) => (m === 'us' ? '<span class="tag us">美股</span>' : m === 'tpex' ? '<span class="tag otc">上櫃</span>' : '<span class="tag">上市</span>');
 const pctTxt = (v) => (v == null ? '-' : fmtSigned(v, (x) => x.toFixed(2)) + '%');
 const segHTML = (id, items, on) => `<div class="seg" id="${id}">${items.map(([k, v]) => `<button data-k="${k}" class="${k === on ? 'on' : ''}">${v}</button>`).join('')}</div>`;
 function onSeg(id, fn) {
@@ -92,14 +95,151 @@ const RANKS = {
 
 function rankTable(rows, valLabel, signed) {
   const hv = (x, y, f, unit = '') => `<b>${x == null ? '-' : f(x) + unit}</b>${y == null ? '' : `<small class="${cls(y)}">${fmtSigned(y, f)}</small>`}`;
-  return `<div class="scroll"><table class="tbl rank rtbl"><thead><tr><th class="rn">#</th><th>股票</th><th>收盤<small>漲跌%</small></th><th>${valLabel}</th><th>股東人數<small>週增減</small></th><th>50張以下<small>週增減</small></th></tr></thead><tbody>
+  return `<div class="scroll"><table class="tbl rank rtbl"><thead><tr><th class="rn">#</th><th>股票</th><th>收盤<small>漲跌%</small></th><th>${valLabel}</th>${isUS ? '' : '<th>股東人數<small>週增減</small></th><th>50張以下<small>週增減</small></th>'}</tr></thead><tbody>
     ${rows.map((r, i) => `<tr data-code="${esc(r[0])}"><td class="muted rn">${i + 1}</td><td><b>${esc(r[1])}</b><small class="muted">${esc(r[0])}</small></td>
       <td class="${cls(r[3])}"><b>${fmtPrice(r[2])}</b><small>${pctTxt(r[3])}</small></td>
       <td class="${signed ? cls(r[4]) : ''}">${signed ? fmtSigned(r[4], (v) => (Number.isInteger(v) ? fmtVol(v) : v.toFixed(2))) : r[4] == null ? '-' : Number.isInteger(r[4]) ? fmtVol(r[4]) : fmtNum(r[4], 2)}</td>
-      <td>${hv(r[5], r[6], fmtVol)}</td><td>${hv(r[7], r[8], (v) => v.toFixed(2), '%')}</td></tr>`).join('')}</tbody></table></div>`;
+      ${isUS ? '' : `<td>${hv(r[5], r[6], fmtVol)}</td><td>${hv(r[7], r[8], (v) => v.toFixed(2), '%')}</td>`}</tr>`).join('')}</tbody></table></div>`;
+}
+
+// 美股大盤：以四檔指數 ETF 代表，加上漲跌家數、美國經濟數據與排行榜
+const US_IDX = [['SPY', 'S&P 500'], ['QQQ', 'Nasdaq 100'], ['DIA', '道瓊工業'], ['SOXX', '費城半導體']];
+const US_RANKS = { gainers: ['漲幅', '成交量(千股)'], losers: ['跌幅', '成交量(千股)'], volume: ['成交量', '成交量(千股)'], amount: ['成交值', '成交值(億美元)'] };
+// 族群表現（台股、美股共用）：篩選範圍、搜尋、排序，點選看成分股
+function mountSectors(mk) {
+  // 篩選：範圍（細分族群／主族群，預設細分）、搜尋、排序；預設只顯示兩端，可展開全部
+  const ALL_SECS = mk.tag_sectors || [];
+  const hasMain = ALL_SECS.some((x) => x.main === true) && ALL_SECS.some((x) => x.main === false); // 美股只有一層
+  let secScope = hasMain ? (store.get('secScope', 'sub') === 'main' ? 'main' : 'sub') : 'all', secSort = store.get('secSort', 'pct'), secQ = '', secAll = false;
+  const TOPN = 10;
+  if (ALL_SECS.length) {
+    $('#sec-tools').innerHTML = `${hasMain ? segHTML('sec-scope', [['sub', '細分族群'], ['main', '主族群']], secScope) : ''}
+      ${segHTML('sec-sort', [['pct', '漲跌幅'], ['amt', '成交值'], ['n', '檔數']], secSort)}
+      <input id="sec-q" type="search" class="sec-q" placeholder="${isUS ? '搜尋族群，例如 半導體、軟體' : '搜尋族群，例如 記憶、光通'}" autocomplete="off" aria-label="搜尋族群">`;
+    if (hasMain) onSeg('sec-scope', (k) => { secScope = k; store.set('secScope', k); secAll = false; showSectors(); });
+    onSeg('sec-sort', (k) => { secSort = k; store.set('secSort', k); secAll = false; showSectors(); });
+    $('#sec-q').addEventListener('input', (e) => { secQ = e.target.value.trim(); showSectors(); });
+  }
+  const showSectors = () => {
+    const q = secQ.toLowerCase();
+    const pool = ALL_SECS.filter((x) => (secScope === 'all' || (secScope === 'main' ? x.main : !x.main)) && (!q || x.name.toLowerCase().includes(q)));
+    const key = { pct: (x) => x.pct, amt: (x) => x.amt, n: (x) => x.n }[secSort];
+    const secs = [...pool].sort((a, b) => key(b) - key(a) || b.pct - a.pct);
+    const maxAbs = Math.max(...pool.map((x) => Math.abs(x.pct)), 0.01);
+    // 條列：族群（檔數）｜以 0 為中心的漲跌幅長條｜漲跌幅｜漲／平／跌家數比例條｜成交值
+    const row = (x) => {
+      const w = (Math.min(Math.abs(x.pct), maxAbs) / maxAbs) * 100, flat = x.n - x.up - x.down;
+      return `<button class="sl" data-sec="${esc(x.name)}">
+        <span class="sl-n"><b>${esc(x.name)}</b><small class="muted">${x.n} 檔</small></span>
+        <span class="ir2-bar sl-bar"><span class="neg">${x.pct < 0 ? `<i style="width:${w}%"></i>` : ''}</span><span class="pos">${x.pct > 0 ? `<i style="width:${w}%"></i>` : ''}</span></span>
+        <b class="sl-p ${cls(x.pct)}">${pctTxt(x.pct)}</b>
+        <span class="sl-br" title="上漲 ${x.up}・平盤 ${flat}・下跌 ${x.down}"><span class="t-br"><i class="u" style="flex:${x.up}"></i><i class="f" style="flex:${flat}"></i><i class="d" style="flex:${x.down}"></i></span>
+          <small><span class="up">▲${x.up}</span> <span class="down">▼${x.down}</span></small></span>
+        <span class="sl-a">${fmtNum(x.amt, 0)}<small class="muted"> ${U.yi}</small></span></button>`;
+    };
+    const head = '<div class="sl sl-h"><span>族群</span><span></span><span>漲跌幅</span><span>漲跌家數</span><span>成交值</span></div>';
+    const col = (title, g) => `<div class="slcol">${title ? `<h4 class="sl-t${title === '&nbsp;' ? ' blank' : ''}">${title}</h4>` : ''}${head}${g.map(row).join('') || '<div class="muted pad-s">沒有符合的族群</div>'}</div>`;
+    let cols;
+    if (!ALL_SECS.length) cols = null;
+    else if (q || secAll || secs.length <= TOPN * 2) {
+      const half = Math.ceil(secs.length / 2);
+      const lbl = q ? `搜尋「${esc(secQ)}」：${secs.length} 個` : `全部 ${secs.length} 個`;
+      cols = secs.length ? [col(lbl, secs.slice(0, half)), half < secs.length ? col('&nbsp;', secs.slice(half)) : ''] : [col(lbl, [])];
+    } else if (secSort === 'pct') {
+      cols = [col('<span class="up">漲幅前 10</span>', secs.slice(0, TOPN)), col('<span class="down">跌幅前 10</span>', secs.slice(-TOPN).reverse())];
+    } else {
+      const nm = secSort === 'amt' ? '成交值' : '檔數';
+      cols = [col(`${nm}前 20`, secs.slice(0, TOPN)), col('&nbsp;', secs.slice(TOPN, TOPN * 2))];
+    }
+    const more = ALL_SECS.length && !q && secs.length > TOPN * 2
+      ? `<button class="btn ghost sec-more" id="sec-more">${secAll ? '收合，只看前 10' : `顯示全部（共 ${secs.length} 個）`}</button>` : '';
+    $('#sectors').innerHTML = cols ? `<div class="slist">${cols.join('')}</div>${more}` : '<div class="muted pad">尚無族群資料（每週更新一次）</div>';
+    $('#sec-more')?.addEventListener('click', () => { secAll = !secAll; showSectors(); });
+    $('#sector-detail').innerHTML = '';
+  };
+  const showDetail = async (name) => {
+    const { data } = await quotes();
+    const rows = Object.entries(data).filter(([, v]) => (v[8] || []).includes(name))
+      .sort((a, z) => z[1][5] - a[1][5]).slice(0, 60).map(([c, v]) => [c, v[0], v[3], v[5], Math.round(v[7] / 1e6) / 100]);
+    $('#sector-detail').innerHTML = `<h4>${esc(name)} 成分股（${rows.length}）</h4>` + rankTable(rows, `成交值(${U.yi})`);
+    $('#sector-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  showSectors();
+  view.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sec]');
+    if (b) { $('#sectors .on')?.classList.remove('on'); $(`#sectors [data-sec="${CSS.escape(b.dataset.sec)}"]`)?.classList.add('on'); showDetail(b.dataset.sec); }
+  });
+  $('#sector-detail').addEventListener('click', (e) => { const tr = e.target.closest('tr[data-code]'); if (tr) go('#/stock/' + tr.dataset.code); });
+}
+
+async function renderMarketUS() {
+  const IDX_PANES = [['macd', 'MACD'], ['kd', 'KD'], ['rsi', 'RSI'], ['bias', '乖離率']];
+  let paneMode = store.get('idxPane', 'macd');
+  if (!IDX_PANES.some(([k]) => k === paneMode)) paneMode = 'macd';
+  view.innerHTML = `
+    <section class="grid4" id="idx-cards">${US_IDX.map(() => '<div class="card idx skeleton"></div>').join('')}</section>
+    <section class="card chart-card">
+      <div class="toolbar"><b class="ix-name" id="ix-name">S&amp;P 500</b>${segHTML('idx-period', [['D', '日'], ['W', '週'], ['M', '月']], 'D')}
+        ${maButtons(getParams(store), store.get('ixMaOn', [0, 1, 2, 3]), 'ix-ma')}<button class="btn ghost prm-btn" id="ix-prm" aria-label="技術指標參數">⚙ 參數</button></div>
+      <div class="legend" id="ix-legend"></div><div class="chart chart-idx" id="ix-chart"></div>
+      <div class="pane-h"><select id="ix-pane" aria-label="大盤技術指標">${IDX_PANES.map(([k, v]) => `<option value="${k}" ${k === paneMode ? 'selected' : ''}>${v}</option>`).join('')}</select><div class="legend" id="ix-pl"></div></div>
+      <div class="chart chart-sub" id="ix-pc"></div>
+      <p class="muted pad-s">點上方卡片切換。以指數 ETF（SPY、QQQ、DIA、SOXX）的走勢代表大盤；費城半導體以追蹤半導體指數的 SOXX 代表。成交值單位：億美元。</p>
+    </section>
+    <section class="card"><div class="card-h"><h3>美國重大經濟數據（未來一週）</h3><small class="muted">台北時間</small></div><div id="us-cal"></div></section>
+    <section class="card"><div class="card-h"><h3>族群表現</h3><small class="muted">依成交值加權漲跌幅，點選可看成分股</small></div>
+      <p class="muted pad-s">族群依美國證管會（SEC）登記的產業代碼（SIC）歸類，ETF 另列一組；尚未取得產業代碼的股票不列入。</p>
+      <div class="toolbar sec-tools" id="sec-tools"></div><div id="sectors"></div><div id="sector-detail"></div></section>
+    <section class="card"><div class="card-h"><h3>排行榜</h3><small class="muted" id="rank-date"></small></div>
+      <div class="chips wrap" id="rank-tabs">${Object.entries(US_RANKS).map(([k, v], i) => `<button data-k="${k}" class="${i ? '' : 'on'}">${v[0]}</button>`).join('')}</div>
+      <div id="rank-list"></div><p class="muted pad-s">漲跌幅排行只列入成交量 100 萬股以上、股價 1 美元以上的普通股、ADR 與 ETF。</p></section>`;
+
+  const chart = new KChart({ main: $('#ix-chart'), legend: $('#ix-legend'), volDiv: 1e8, volLabel: '億美元', params: getParams(store), maOn: store.get('ixMaOn', [0, 1, 2, 3]),
+    panes: [{ el: $('#ix-pc'), legendEl: $('#ix-pl'), mode: paneMode }] });
+  cleanup.push(() => chart.dispose());
+  const loadIdx = async (i) => {
+    const { rows } = await load(`index/${i}.json`);
+    chart.setRows(rows.map((x, j) => ({ date: x[0], open: x[1], high: x[2], low: x[3], close: x[4], change: j ? x[4] - rows[j - 1][4] : 0, volume: x[5] || 0 })));
+  };
+  let curIdx = 'SPY';
+  loadIdx(curIdx).catch((e) => { $('#ix-legend').innerHTML = errorBox(e); });
+  $('#idx-cards').addEventListener('click', (e) => {
+    const c = e.target.closest('[data-ix]'); if (!c || c.dataset.ix === curIdx) return;
+    curIdx = c.dataset.ix;
+    $('#idx-cards .sel')?.classList.remove('sel'); c.classList.add('sel');
+    $('#ix-name').textContent = US_IDX.find(([k]) => k === curIdx)[1];
+    loadIdx(curIdx).catch(() => {});
+  });
+  onSeg('idx-period', (p) => chart.setPeriod(p));
+  $('#ix-pane').addEventListener('change', (e) => { store.set('idxPane', e.target.value); chart.setPaneMode(0, e.target.value); });
+  $('#ix-ma').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    b.classList.toggle('on'); b.dataset.b ? chart.toggleBoll() : store.set('ixMaOn', chart.toggleMA(+b.dataset.i));
+  });
+  $('#ix-prm').onclick = () => openParams(store, (p) => { chart.setParams(p); relabelMA('#ix-ma', p); });
+  loadTW('events.json').then((ev) => { $('#us-cal').innerHTML = usCalendarHTML(ev); }).catch(() => { $('#us-cal').innerHTML = '<div class="muted pad">尚無資料</div>'; });
+
+  let mk;
+  try { mk = await load('market.json'); } catch (e) { $('#idx-cards').innerHTML = ''; $('#rank-list').innerHTML = errorBox(e); return; }
+  $('#idx-cards').innerHTML = US_IDX.map(([k, n]) => {
+    const d = mk.indices?.[k];
+    if (!d) return `<div class="card idx muted">${n}：尚無資料</div>`;
+    return `<button class="card idx pick${k === curIdx ? ' sel' : ''}" data-ix="${k}" aria-label="顯示 ${n} 走勢圖"><div class="muted">${n} <small>${k}・${esc(md(d.date))}</small></div>
+      <div class="big ${cls(d.change)}">${fmtNum(d.close, 2)}</div><div class="${cls(d.change)}">${fmtSigned(d.change, (v) => fmtNum(v, 2))}　${pctTxt(d.change_pct)}</div>
+      <div class="kv"><span>開 ${fmtNum(d.open, 2)}</span><span>高 ${fmtNum(d.high, 2)}</span><span>低 ${fmtNum(d.low, 2)}</span></div></button>`;
+  }).join('');
+  mountSectors(mk);
+  const showRank = (k) => {
+    $('#rank-date').textContent = ymd(mk.date);
+    $('#rank-list').innerHTML = mk.ranks?.[k]?.length ? rankTable(mk.ranks[k], US_RANKS[k][1]) : '<div class="muted pad">尚無資料</div>';
+  };
+  showRank('gainers');
+  onSeg('rank-tabs', showRank);
+  $('#rank-list').addEventListener('click', (e) => { const tr = e.target.closest('tr[data-code]'); if (tr) go('#/stock/' + tr.dataset.code); });
 }
 
 async function renderMarket() {
+  if (isUS) return renderMarketUS();
   const IDX_PANES = [['macd', 'MACD'], ['kd', 'KD'], ['rsi', 'RSI'], ['bias', '乖離率'], ['mkt_margin', '融資餘額'], ['mkt_fi', '外資買賣超'], ['mkt_it', '投信買賣超']];
   let paneMode = store.get('idxPane', 'macd');
   if (!IDX_PANES.some(([k]) => k === paneMode)) paneMode = 'macd';
@@ -200,71 +340,8 @@ async function renderMarket() {
     $('#sp-note').textContent = `${{ d: '當日', w: '近 5 個交易日', m: '近 20 個交易日' }[period]}，依成交值加權平均漲跌幅（排除 ETF、成分股少於 3 檔的族群）`;
   };
 
-  // 類股表現
-  // 篩選：範圍（細分族群／主族群，預設細分）、搜尋、排序；預設只顯示兩端，可展開全部
-  const ALL_SECS = mk.tag_sectors || [];
-  const hasMain = ALL_SECS.some((x) => x.main != null);
-  let secScope = hasMain ? (store.get('secScope', 'sub') === 'main' ? 'main' : 'sub') : 'all', secSort = store.get('secSort', 'pct'), secQ = '', secAll = false;
-  const TOPN = 10;
-  if (ALL_SECS.length) {
-    $('#sec-tools').innerHTML = `${hasMain ? segHTML('sec-scope', [['sub', '細分族群'], ['main', '主族群']], secScope) : ''}
-      ${segHTML('sec-sort', [['pct', '漲跌幅'], ['amt', '成交值'], ['n', '檔數']], secSort)}
-      <input id="sec-q" type="search" class="sec-q" placeholder="搜尋族群，例如 記憶、光通" autocomplete="off" aria-label="搜尋族群">`;
-    if (hasMain) onSeg('sec-scope', (k) => { secScope = k; store.set('secScope', k); secAll = false; showSectors(); });
-    onSeg('sec-sort', (k) => { secSort = k; store.set('secSort', k); secAll = false; showSectors(); });
-    $('#sec-q').addEventListener('input', (e) => { secQ = e.target.value.trim(); showSectors(); });
-  }
-  const showSectors = () => {
-    const q = secQ.toLowerCase();
-    const pool = ALL_SECS.filter((x) => (secScope === 'all' || (secScope === 'main' ? x.main : !x.main)) && (!q || x.name.toLowerCase().includes(q)));
-    const key = { pct: (x) => x.pct, amt: (x) => x.amt, n: (x) => x.n }[secSort];
-    const secs = [...pool].sort((a, b) => key(b) - key(a) || b.pct - a.pct);
-    const maxAbs = Math.max(...pool.map((x) => Math.abs(x.pct)), 0.01);
-    // 條列：族群（檔數）｜以 0 為中心的漲跌幅長條｜漲跌幅｜漲／平／跌家數比例條｜成交值
-    const row = (x) => {
-      const w = (Math.min(Math.abs(x.pct), maxAbs) / maxAbs) * 100, flat = x.n - x.up - x.down;
-      return `<button class="sl" data-sec="${esc(x.name)}">
-        <span class="sl-n"><b>${esc(x.name)}</b><small class="muted">${x.n} 檔</small></span>
-        <span class="ir2-bar sl-bar"><span class="neg">${x.pct < 0 ? `<i style="width:${w}%"></i>` : ''}</span><span class="pos">${x.pct > 0 ? `<i style="width:${w}%"></i>` : ''}</span></span>
-        <b class="sl-p ${cls(x.pct)}">${pctTxt(x.pct)}</b>
-        <span class="sl-br" title="上漲 ${x.up}・平盤 ${flat}・下跌 ${x.down}"><span class="t-br"><i class="u" style="flex:${x.up}"></i><i class="f" style="flex:${flat}"></i><i class="d" style="flex:${x.down}"></i></span>
-          <small><span class="up">▲${x.up}</span> <span class="down">▼${x.down}</span></small></span>
-        <span class="sl-a">${fmtNum(x.amt, 0)}<small class="muted"> 億</small></span></button>`;
-    };
-    const head = '<div class="sl sl-h"><span>族群</span><span></span><span>漲跌幅</span><span>漲跌家數</span><span>成交值</span></div>';
-    const col = (title, g) => `<div class="slcol">${title ? `<h4 class="sl-t${title === '&nbsp;' ? ' blank' : ''}">${title}</h4>` : ''}${head}${g.map(row).join('') || '<div class="muted pad-s">沒有符合的族群</div>'}</div>`;
-    let cols;
-    if (!ALL_SECS.length) cols = null;
-    else if (q || secAll || secs.length <= TOPN * 2) {
-      const half = Math.ceil(secs.length / 2);
-      const lbl = q ? `搜尋「${esc(secQ)}」：${secs.length} 個` : `全部 ${secs.length} 個`;
-      cols = secs.length ? [col(lbl, secs.slice(0, half)), half < secs.length ? col('&nbsp;', secs.slice(half)) : ''] : [col(lbl, [])];
-    } else if (secSort === 'pct') {
-      cols = [col('<span class="up">漲幅前 10</span>', secs.slice(0, TOPN)), col('<span class="down">跌幅前 10</span>', secs.slice(-TOPN).reverse())];
-    } else {
-      const nm = secSort === 'amt' ? '成交值' : '檔數';
-      cols = [col(`${nm}前 20`, secs.slice(0, TOPN)), col('&nbsp;', secs.slice(TOPN, TOPN * 2))];
-    }
-    const more = ALL_SECS.length && !q && secs.length > TOPN * 2
-      ? `<button class="btn ghost sec-more" id="sec-more">${secAll ? '收合，只看前 10' : `顯示全部（共 ${secs.length} 個）`}</button>` : '';
-    $('#sectors').innerHTML = cols ? `<div class="slist">${cols.join('')}</div>${more}` : '<div class="muted pad">尚無族群資料（每週更新一次）</div>';
-    $('#sec-more')?.addEventListener('click', () => { secAll = !secAll; showSectors(); });
-    $('#sector-detail').innerHTML = '';
-  };
-  const showDetail = async (name) => {
-    const { data } = await quotes();
-    const rows = Object.entries(data).filter(([, v]) => (v[8] || []).includes(name))
-      .sort((a, z) => z[1][5] - a[1][5]).slice(0, 60).map(([c, v]) => [c, v[0], v[3], v[5], Math.round(v[7] / 1e6) / 100]);
-    $('#sector-detail').innerHTML = `<h4>${esc(name)} 成分股（${rows.length}）</h4>` + rankTable(rows, '成交值(億)');
-    $('#sector-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-  showTop(); showSectors();
+  showTop(); mountSectors(mk);
   onSeg('sp-seg', (k) => { period = k; showTop(); });
-  view.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-sec]');
-    if (b) { $('#sectors .on')?.classList.remove('on'); $(`#sectors [data-sec="${CSS.escape(b.dataset.sec)}"]`)?.classList.add('on'); showDetail(b.dataset.sec); }
-  });
-  $('#sector-detail').addEventListener('click', (e) => { const tr = e.target.closest('tr[data-code]'); if (tr) go('#/stock/' + tr.dataset.code); });
 
   const showRank = (k) => {
     const signed = /^(foreign|trust|qfii|big)/.test(k);
@@ -345,7 +422,7 @@ function renderLimits(mk) {
   const L = mk.limits;
   $('#lim-date').textContent = ymd(mk.date);
   if (!L) { $('#limits').innerHTML = '<div class="muted pad">尚無資料</div>'; return; }
-  const inds = (arr, c) => arr.map(([n, k]) => `<span class="ichip ${c}">${esc(n)} <b>${k}</b></span>`).join('') || '<span class="muted">無</span>';
+  const inds = (arr, c) => [...arr].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, k]) => `<span class="ichip ${c}">${esc(n)} <b>${k}</b></span>`).join('') || '<span class="muted">無</span>';
   $('#limits').innerHTML = `<div class="lim-n"><div><small>漲停</small><b class="up">${L.up.length}</b></div><div><small>跌停</small><b class="down">${L.down.length}</b></div></div>
     <h4>漲停族群</h4><div class="ichips">${inds(L.up_by_ind, 'up')}</div>
     <h4>跌停族群</h4><div class="ichips">${inds(L.down_by_ind, 'down')}</div>
@@ -371,12 +448,13 @@ async function popupAlerts() {
 }
 
 // ---------------- 個股 ----------------
-const STOCK_TABS = [['tech', '技術分析'], ['chips', '籌碼分析'], ['fund', '基本面'], ['events', '重大訊息']];
+// 美股只有收盤資料：只開技術分析
+const STOCK_TABS = [['tech', '技術分析'], ['chips', isUS ? '籌碼' : '籌碼分析'], ['fund', '基本面'], ['events', '重大訊息']];
 
 async function renderStock(code, tab = 'tech') {
   code = (code || '').toUpperCase();
   view.innerHTML = `<section class="card quote" id="quote"><div class="skeleton" style="height:120px"></div></section>
-    <nav class="tabs">${STOCK_TABS.map(([k, v]) => `<a href="#/stock/${code}/${k}" class="${k === tab ? 'on' : ''}">${v}</a>`).join('')}</nav>
+    ${STOCK_TABS.length > 1 ? `<nav class="tabs">${STOCK_TABS.map(([k, v]) => `<a href="#/stock/${code}/${k}" class="${k === tab ? 'on' : ''}">${v}</a>`).join('')}</nav>` : ''}
     <div id="stock-body"></div>`;
   let s;
   try { s = await loadStock(code); } catch (e) { view.innerHTML = errorBox(e); return; }
@@ -391,6 +469,15 @@ async function renderStock(code, tab = 'tech') {
     if (next && $('#next-ev')) $('#next-ev').innerHTML = `<a href="#/stock/${code}/events">${evBadge(next)}</a>`;
   });
   const body = $('#stock-body');
+  if (isUS && tab !== 'tech') {
+    body.innerHTML = '<section class="card"><div class="skeleton" style="height:160px"></div></section>';
+    const ex = await load(`extra/${code.replace('/', '_')}.json`).catch(() => null);
+    const reg = (f) => cleanup.push(f);
+    if (tab === 'chips') renderChipsUS(s, body, ex, reg);
+    else if (tab === 'fund') renderFundUS(s, body, ex, reg);
+    else renderEventsUS(s, body, ex);
+    return;
+  }
   if (tab === 'chips') renderChips(s, body);
   else if (tab === 'fund') renderFund(s, body);
   else if (tab === 'events') {
@@ -400,12 +487,20 @@ async function renderStock(code, tab = 'tech') {
   } else renderTech(s, body);
 }
 
+const EXCH = { XNAS: 'Nasdaq', XNYS: 'NYSE', ARCX: 'NYSE Arca', BATS: 'Cboe BZX', XASE: 'NYSE American', IEXG: 'IEX' };
 function renderQuote(s) {
   const R = s._rows, a = R.at(-1) || {}, info = s.info;
   const prev = a.close - (a.change || 0);
   const ma60 = R.length >= 60 ? sma(R.map((r) => r.close), 60).at(-1) : null;
   const cap = info.issued_shares ? (a.close * info.issued_shares) / 1e8 : null;
   const cell = (k, v, c = '') => `<div><small>${k}</small><b class="${c}">${v}</b></div>`;
+  const yr = R.slice(-250), hi52 = yr.length ? Math.max(...yr.map((r) => r.high)) : null, lo52 = yr.length ? Math.min(...yr.map((r) => r.low)) : null;
+  const grid = isUS
+    ? `${cell('開盤', fmtPrice(a.open))}${cell('最高', fmtPrice(a.high), 'up')}${cell('最低', fmtPrice(a.low), 'down')}${cell('昨收', fmtPrice(prev))}
+      ${cell('成交量', fmtVol(a.volume) + ' 千股')}${cell('成交值', a.amount ? fmtYi(a.amount) + ' 億美元' : '-')}${cell('振幅', prev ? (((a.high - a.low) / prev) * 100).toFixed(2) + '%' : '-')}
+      ${cell('離季線', ma60 ? pctTxt(((a.close - ma60) / ma60) * 100) : '-', ma60 ? cls(a.close - ma60) : '')}
+      ${cell('52 週最高', fmtPrice(hi52))}${cell('52 週最低', fmtPrice(lo52))}${cell('離 52 週高點', hi52 ? pctTxt(((a.close - hi52) / hi52) * 100) : '-')}${cell('交易所', esc(EXCH[info.exch] || info.exch || '-'))}`
+    : null;
   $('#quote').innerHTML = `
     <button class="back" id="back" aria-label="回上一頁">← 返回</button>
     <div class="q-head"><div>
@@ -415,14 +510,14 @@ function renderQuote(s) {
         <span class="${cls(a.change)}">${a.change > 0 ? '▲' : a.change < 0 ? '▼' : ''} ${fmtNum(Math.abs(a.change ?? 0))}　${pctTxt(prev ? (a.change / prev) * 100 : null)}</span></div>
       <small class="muted">收盤 ${esc(ymd(a.date))}</small> <span id="next-ev"></span></div>
       <button class="star ${inWatch(info.code) ? 'on' : ''}" id="star" aria-label="加入自選">${inWatch(info.code) ? '★' : '☆'}</button></div>
-    <div class="q-grid">
+    <div class="q-grid">${grid ?? `
       ${cell('開盤', fmtPrice(a.open))}${cell('最高', fmtPrice(a.high), 'up')}${cell('最低', fmtPrice(a.low), 'down')}${cell('昨收', fmtPrice(prev))}
       ${cell('成交量', fmtVol(a.volume) + ' 張')}${cell('成交值', a.amount ? fmtYi(a.amount) + ' 億' : '-')}${cell('振幅', prev ? (((a.high - a.low) / prev) * 100).toFixed(2) + '%' : '-')}
       ${cell('離季線', ma60 ? pctTxt(((a.close - ma60) / ma60) * 100) : '-', ma60 ? cls(a.close - ma60) : '')}
       ${cell('本益比', a.pe ? fmtNum(a.pe, 2) : '-')}${cell('殖利率', a.dy != null ? a.dy + '%' : '-')}${cell('股價淨值比', a.pb ? fmtNum(a.pb, 2) : '-')}
       ${cell('外資持股', a.qp != null ? a.qp + '%' : '-')}${cell('市值', cap ? fmtNum(cap, 0) + ' 億' : '-')}
       ${cell('融資餘額', a.mbal != null ? fmtVol(a.mbal) + ' 張' : '-')}${cell('券資比', a.mbal ? ((a.sbal / a.mbal) * 100).toFixed(2) + '%' : '-')}
-      ${cell('當沖率', a.dtv != null && a.volume ? ((a.dtv / a.volume) * 100).toFixed(1) + '%' : '-')}
+      ${cell('當沖率', a.dtv != null && a.volume ? ((a.dtv / a.volume) * 100).toFixed(1) + '%' : '-')}`}
     </div>`;
   $('#star').onclick = () => { toggleWatch(info.code); renderQuote(s); };
   $('#back').onclick = goBack;
@@ -449,20 +544,21 @@ function relabelMA(sel, p) {
 // ---- 技術分析 ----
 function renderTech(s, body) {
   const n = store.get('paneCount', 2);
-  const modes = store.get('paneModes', ['fi', 'kd', 'margin']);
-  const opts = Object.entries(PANES).filter(([, v]) => v.group !== '大盤').reduce((acc, [k, v]) => ((acc[v.group] ||= []).push([k, v.name]), acc), {});
+  // 美股沒有籌碼資料：副圖只能選技術指標，原本選籌碼的換成技術指標
+  const modes = store.get('paneModes', ['fi', 'kd', 'margin']).map((m, i) => (isUS && PANES[m]?.group !== '技術' ? ['vol', 'kd', 'macd'][i] : m));
+  const opts = Object.entries(PANES).filter(([, v]) => v.group !== '大盤' && (!isUS || v.group === '技術')).reduce((acc, [k, v]) => ((acc[v.group] ||= []).push([k, v.name]), acc), {});
   const select = (i) => `<select data-pane="${i}" aria-label="副圖${i + 1}指標">${Object.entries(opts).map(([g, list]) => `<optgroup label="${g}">${list.map(([k, v]) => `<option value="${k}" ${k === modes[i] ? 'selected' : ''}>${v}</option>`).join('')}</optgroup>`).join('')}</select>`;
   body.innerHTML = `<section class="card chart-card">
     <div class="toolbar">${segHTML('period', [['D', '日K'], ['W', '週K'], ['M', '月K']], 'D')}
       ${maButtons(getParams(store), store.get('maOn', [0, 1, 2, 3]), 'ma-tog')}<button class="btn ghost prm-btn" id="ma-prm" aria-label="技術指標參數">⚙ 參數</button>
       <button class="btn tog ${store.get('cyq', true) ? 'on' : ''}" id="cyq-tog" aria-pressed="${store.get('cyq', true)}">籌碼分布</button>
-      <button class="btn tog ${store.get('evMarks', true) ? 'on' : ''}" id="ev-tog" aria-pressed="${store.get('evMarks', true)}" title="在 K 線上標出除權息、法說會、股東會、籌資等重大訊息">重大訊息</button>
+      <button class="btn tog ${store.get('evMarks', true) ? 'on' : ''}" id="ev-tog" aria-pressed="${store.get('evMarks', true)}" title="${isUS ? '在 K 線上標出配息、財報、增資發行、內部人買賣、預計賣股、解禁等重大訊息' : '在 K 線上標出除權息、法說會、股東會、籌資等重大訊息'}">重大訊息</button>
       <label class="muted small-l">副圖 ${segHTML('pane-n', [['1', '1'], ['2', '2'], ['3', '3']], String(n))}</label></div>
     <div class="legend" id="legend"></div><div class="legend cyq-info" id="cyq-info"></div><div class="chart chart-main" id="main-chart"></div>
     ${Array.from({ length: n }, (_, i) => `<div class="pane-h">${select(i)}<div class="legend" id="pl-${i}"></div></div><div class="chart chart-sub" id="pc-${i}"></div>`).join('')}
-    <p class="muted pad-s">共 ${s._rows.length} 個交易日・拖曳或縮放主圖，副圖會跟著移動・副圖可切換外資、投信、融資、借券、大戶等籌碼指標</p>
+    <p class="muted pad-s">共 ${s._rows.length} 個交易日・拖曳或縮放主圖，副圖會跟著移動・${isUS ? '副圖可切換成交量、KD、MACD、RSI 等技術指標' : '副圖可切換外資、投信、融資、借券、大戶等籌碼指標'}</p>
     <p class="muted pad-s">籌碼分布：以每日成交量與換手率估算近一年各價位的持有成本（舊籌碼依換手率逐日衰減），紅色為獲利籌碼、藍色為套牢籌碼；移動十字線可看各日期當時的分布。屬估算值，僅供參考。</p></section>`;
-  const chart = new KChart({ main: $('#main-chart'), legend: $('#legend'), cyqInfo: $('#cyq-info'), issued: s.info.issued_shares, params: getParams(store), maOn: store.get('maOn', [0, 1, 2, 3]),
+  const chart = new KChart({ main: $('#main-chart'), legend: $('#legend'), cyqInfo: $('#cyq-info'), issued: s.info.issued_shares, volLabel: U.vol, params: getParams(store), maOn: store.get('maOn', [0, 1, 2, 3]),
     panes: Array.from({ length: n }, (_, i) => ({ el: $('#pc-' + i), legendEl: $('#pl-' + i), mode: modes[i] })) });
   cleanup.push(() => chart.dispose());
   chart.holding = s._weeks;
@@ -472,7 +568,7 @@ function renderTech(s, body) {
   chart.setEvents(stockEventList(s));
   chart.toggleEvents(store.get('evMarks', true));
   (s._evP || Promise.resolve(null)).then((ev) => chart.setEvents(stockEventList(s, ev)));
-  $('#ev-tog').onclick = (e) => { const on = chart.toggleEvents(); store.set('evMarks', on); e.currentTarget.classList.toggle('on', on); e.currentTarget.setAttribute('aria-pressed', on); };
+  if ($('#ev-tog')) $('#ev-tog').onclick = (e) => { const on = chart.toggleEvents(); store.set('evMarks', on); e.currentTarget.classList.toggle('on', on); e.currentTarget.setAttribute('aria-pressed', on); };
   onSeg('period', (p) => chart.setPeriod(p));
   onSeg('pane-n', (k) => { store.set('paneCount', +k); cleanup.forEach((f) => f()); cleanup = []; renderTech(s, body); });
   body.querySelectorAll('select[data-pane]').forEach((el) => el.addEventListener('change', () => {
@@ -493,9 +589,10 @@ function stockEventList(s, ev) {
     out.push({ date, kind, title, detail: detail || '' });
   };
   for (const [d, cash, stk] of s.div || []) {
-    const parts = [cash ? `現金 ${fmtNum(cash, 4).replace(/\.?0+$/, '')} 元` : '', stk ? `股票 ${fmtNum(stk / 100, 4).replace(/\.?0+$/, '')} 元` : ''].filter(Boolean);
+    const parts = [cash ? `現金 ${fmtNum(cash, 4).replace(/\.?0+$/, '')} ${U.cur}` : '', stk ? `股票 ${fmtNum(stk / 100, 4).replace(/\.?0+$/, '')} 元` : ''].filter(Boolean);
     add(d, 'exdiv', stk ? (cash ? '除權息' : '除權') : '除息', parts.join('、'));
   }
+  for (const [d, f, t] of s.splits || []) add(d, 'split', t > f ? '股票分割' : '股票合併', `${+f} 股 → ${+t} 股`);
   const divDays = new Set((s.div || []).map((x) => x[0]));
   const more = [...(s.ev || []), ...(ev?.stocks?.[s.info.code] || [])];
   for (const e of more) if (!(e[1] === 'exdiv' && divDays.has(e[0]))) add(e[0], e[1], e[2], e[3]);
@@ -802,9 +899,14 @@ const SC_FAMILIES = [
   ['籌碼', [
     ['法人買超', [['foreign_streak', '外資連買'], ['trust_streak', '投信連買'], ['inst_sync', '土洋同買']]],
     ['持股變化', [['big_holder_up', '千張大戶增持'], ['qfii_up', '外資持股增'], ['chip_stable', '融資減價漲']]],
+    // 美股
+    ['內部人', [['insider_buy', '內部人買進'], ['insider_sell', '內部人大額賣出']]],
+    ['機構與放空', [['inst_up', '機構持股增'], ['short_high', '放空比例高']]],
   ]],
   ['基本面與題材', [
     ['題材與價值', [['funding', '發債籌資題材'], ['value', '低本益比高殖利率']]],
+    ['財報', [['rev_growth', '營收年增 20%'], ['eps_turn', 'EPS 轉正']]],
+    ['事件', [['offering', '近期增資發行'], ['lockup_soon', '即將解禁']]],
   ]],
 ];
 async function renderScreener(arg) {
@@ -827,13 +929,13 @@ async function renderScreener(arg) {
   };
   view.innerHTML = `<section class="card"><div class="card-h"><h3>選股條件</h3><small class="muted">資料日期 ${esc(ymd(sc.date))}・可複選・數字為選下去後的檔數</small></div>
     <div class="toolbar">${segHTML('sc-mode', [['and', '全部符合'], ['or', '任一符合']], mode)}<button class="btn ghost" id="sc-clear">清除條件</button></div>
-    ${SC_FAMILIES.map(([cat, fams]) => `<div class="sc-cat"><h4>${cat}</h4><div class="fams">${fams.map(([title, opts]) => {
+    ${SC_FAMILIES.filter(([, fams]) => fams.some(([, opts]) => opts.some(([i]) => byId[i]))).map(([cat, fams]) => `<div class="sc-cat"><h4>${cat}</h4><div class="fams">${fams.map(([title, opts]) => {
       const items = opts.filter(([i]) => byId[i]);
       return items.length ? `<div class="fam"><div class="fam-t">${esc(title)}</div><div class="fam-o">${items.map(([i, label]) =>
         `<button class="strat opt" data-id="${i}" aria-pressed="false" title="${esc(byId[i].desc)}">${esc(label)}<span>${byId[i].rows.length}</span></button>`).join('')}</div></div>` : '';
     }).join('')}</div></div>`).join('')}</section>
     <section class="card"><div class="card-h"><h3 id="sc-title"></h3><small class="muted" id="sc-count"></small></div><div id="sc-desc"></div><div id="sc-res"></div>
-    <p class="muted pad-s">已排除 5 日均量低於 300 張的冷門股。選股結果只是篩選條件，不構成投資建議。</p></section>`;
+    <p class="muted pad-s">${isUS ? '技術面條件已排除 5 日均量低於 30 萬股的冷門股；內部人、放空、機構持股、財報與事件條件依 SEC 申報與 FINRA 資料計算。' : '已排除 5 日均量低於 300 張的冷門股。'}選股結果只是篩選條件，不構成投資建議。</p></section>`;
 
   const draw = () => {
     view.querySelectorAll('.strat').forEach((b) => {
@@ -891,8 +993,11 @@ const WATCH_FILTERS = [
 const EV_KIND = {
   exdiv: ['除權息', 'k-ex'], conf: ['法說會', 'k-conf'], agm: ['股東會', 'k-agm'], high: ['創新高', 'k-high'], rev: ['營收公布', 'k-rev'], fin: ['財報公布', 'k-fin'],
   cb: ['可轉債', 'k-cb'], gdr: ['海外籌資', 'k-gdr'], bond: ['公司債', 'k-bond'], cap: ['現金增資', 'k-cap'],
+  // 美股
+  k8: ['重大事件', 'k-ev'], offer: ['增資發行', 'k-cap'], f144: ['預計賣股', 'k-sell'], holder: ['大股東', 'k-agm'], lockup: ['解禁', 'k-lock'],
+  insb: ['內部人買進', 'k-high'], inss: ['內部人賣出', 'k-sell'], split: ['分割合併', 'k-split'],
 };
-const FUND_KINDS = new Set(['cb', 'gdr', 'bond', 'cap']); // 籌資類公告：已發生的事，保留近 30 天
+const FUND_KINDS = new Set(['cb', 'gdr', 'bond', 'cap', ...(isUS ? ['k8', 'offer', 'f144', 'holder', 'insb', 'inss', 'fin', 'split'] : [])]); // 已發生的事：保留近 30 天 // 籌資類公告：已發生的事，保留近 30 天
 
 function watchSignals(s) {
   const R = s._rows;
@@ -971,7 +1076,7 @@ async function renderWatch() {
   const editing = watchEditing && (sst.k === 'manual' || sst.k === 'group');
   const NC = editing ? 6 : 7;
   const row = (c) => { const d = data[c] || []; const ks = Object.keys(sig[c] || {}); return `<tr data-code="${esc(c)}" ${sst.k === 'group' ? `data-g="${esc(get(c, 'group'))}"` : ''}>${editing ? dragCell() : ''}
-      <td class="wname"><b>${esc(d[0] || c)}</b><small class="muted">${esc(c)}${sst.k !== 'group' && d[8]?.[0] ? `・${esc(d[8][0])}` : ''}</small>${editing ? '' : `<div class="wev-m">${evc(c, true)}</div>`}</td>
+      <td class="wname"><b>${esc(d[0] || c)}</b><small class="muted">${esc(c)}</small>${sst.k !== 'group' && d[8]?.[0] ? `<small class="muted wgrp">${esc(d[8][0])}</small>` : ''}${editing ? '' : `<div class="wev-m">${evc(c, true)}</div>`}</td>
       <td class="wpx ${cls(d[4])}"><b>${fmtPrice(d[3])}</b></td>
       <td class="wpx ${cls(d[4])}">${d[4] == null ? '-' : fmtSigned(d[4], fmtPrice)}</td>
       <td class="wpx ${cls(d[4])}">${pctTxt(d[5])}</td>
@@ -1022,13 +1127,17 @@ const FILTER_DESC = {
 
 function upcoming(ev, code) {
   const { date: today } = tpeNow();
-  return (ev?.stocks?.[code] || []).filter((e) => e[0] >= today).sort((a, b) => (a[0] > b[0] ? 1 : -1))[0] || null;
+  const all = ev?.stocks?.[code] || [];
+  const next = all.filter((e) => e[0] >= today).sort((a, b) => (a[0] > b[0] ? 1 : -1))[0];
+  if (next || !isUS) return next || null;
+  // 美股多半是已發生的申報：沒有未來事件時，顯示最近 14 天內最新的一筆
+  return all.filter((e) => e[0] >= addDays(today, -14)).sort((a, b) => (a[0] < b[0] ? 1 : -1))[0] || null;
 }
 function evBadge(e) {
   const { date: today } = tpeNow();
   const [kn, kc] = EV_KIND[e[1]] || [e[1], ''];
   const left = dayDiff(today, e[0]);
-  return `<span class="kind ${kc}" title="${esc(e[3] || '')}">${kn}</span> <small>${esc(md(e[0]))}（${left === 0 ? '今天' : left + ' 天後'}）${esc(e[2] !== kn ? e[2] : '')}</small>`;
+  return `<span class="kind ${kc}" title="${esc(e[3] || '')}">${kn}</span> <small>${esc(md(e[0]))}（${left === 0 ? '今天' : left > 0 ? left + ' 天後' : -left + ' 天前'}）${esc(e[2] !== kn ? e[2] : '')}</small>`;
 }
 
 function eventsHTML(ev, highs, data, codes = watch, { general = true, empty = '近期沒有自選股的重大日程', past = 7 } = {}) {
@@ -1049,20 +1158,25 @@ function eventsHTML(ev, highs, data, codes = watch, { general = true, empty = '�
       <span class="kind ${kc}">${kn}</span><div class="evt">${x.code ? `<a href="#/stock/${esc(x.code)}"><b>${esc(x.name)}</b> <span class="muted">${esc(x.code)}</span></a>　` : ''}${esc(x.title)}
       ${x.detail ? `<small class="muted">${esc(x.detail)}</small>` : ''}</div></div>`;
   }).join('')}</div>
-  <p class="muted pad-s">來源：證交所／櫃買中心除權除息預告表、公開資訊觀測站法說會、股東會與重大訊息；籌資公告顯示近 30 天；創新高依收盤價計算（近 5 個交易日）。</p>`;
+  <p class="muted pad-s">${isUS ? '來源：SEC 申報（8-K 重大事件、增資發行、Form 144、13D／13G、財報）、Form 4 內部人交易、IPO 日期推估的解禁日；已發生的事件顯示近 30 天；創新高依收盤價計算（近 5 個交易日）。' : '來源：證交所／櫃買中心除權除息預告表、公開資訊觀測站法說會、股東會與重大訊息；籌資公告顯示近 30 天；創新高依收盤價計算（近 5 個交易日）。'}</p>`;
 }
 
 
 // ---------------- 設定：跨裝置同步 ----------------
+// 右上角狀態：資料更新時間＋同步狀態（圓點顏色）合併成一顆；版本號放在提示與設定頁
+let dataInfo = { text: '…', tip: '', live: false };
 function syncBadge() {
-  const b = $('#sync-badge');
+  const b = $('#mode');
   if (!b) return;
   const st = sync.getStatus();
-  const map = { off: ['未同步', ''], idle: ['已連線', 'ok'], syncing: ['同步中…', 'ok'], ok: ['已同步', 'ok'], error: ['同步失敗', 'err'] };
+  const map = { off: ['未同步', 'off'], idle: ['已連線', 'ok'], syncing: ['同步中…', 'busy'], ok: ['已同步', 'ok'], error: ['同步失敗', 'err'] };
   const [t, c] = map[st.state] || map.off;
-  b.textContent = t;
-  b.className = 'badge sync ' + c;
-  b.title = st.msg || (st.at ? '上次同步 ' + new Date(st.at).toLocaleString('zh-TW') : '');
+  b.className = `badge st ${dataInfo.live ? 'live' : ''}`;
+  b.dataset.sync = c;
+  $('#mode-t').innerHTML = `<b>v${APP_VERSION}</b><span class="st-d">${esc(dataInfo.text)}</span>`;
+  const syncTip = st.msg || (st.at ? '上次同步 ' + new Date(st.at).toLocaleString('zh-TW') : '');
+  b.title = [`知富寶 v${APP_VERSION}`, dataInfo.tip, `同步：${t}${syncTip ? '（' + syncTip + '）' : ''}`].filter(Boolean).join('\n');
+  b.setAttribute('aria-label', `${dataInfo.text}，${t}，前往設定`);
 }
 
 function renderSettings() {
@@ -1095,6 +1209,15 @@ function renderSettings() {
       </form>
       <p class="muted pad-s">第一台連線的裝置會把目前的自選股上傳；之後其他裝置連線時，會改用雲端這份。金鑰只存在這台裝置的瀏覽器裡，只能讀寫你勾選的那一個儲存庫；到期前 GitHub 會寄信提醒，屆時重新產生並在各裝置輸入即可。</p>`}
     </section>
+    <section class="card"><div class="card-h"><h3>美股資料</h3><small class="muted">全美股收盤資料，存在你的私人儲存庫</small></div>
+      <p>${!cfg ? '尚未連接跨裝置同步：美股資料存在同步用的私人儲存庫，請先完成上方的「跨裝置同步」。'
+        : isUS && usDataError() ? `目前讀不到美股資料：${esc(usDataError().message)}` : isUS && !demoMode() ? '已讀到你私人儲存庫裡的美股資料 👍' : '切到上方「美股」即可查看。'}</p>
+      <ol class="install-steps"><li>到 <a href="https://massive.com" target="_blank" rel="noopener">massive.com</a> 註冊免費帳號，複製 API 金鑰</li>
+        <li>在同步用的私人儲存庫 Settings → Secrets and variables → Actions 新增 <code>MASSIVE_API_KEY</code></li>
+        <li>把 twstock 裡 <code>us-private-repo/.github/workflows/us-data.yml</code> 放到私人儲存庫的同一個路徑</li>
+        <li>私人儲存庫 Actions →「美股資料更新」→ Run workflow（第一次 days 填 250）</li>
+        <li>同步金鑰的權限要能讀私人儲存庫的內容（Contents），之後每天台北時間 14:30 自動更新</li></ol>
+      <p class="muted pad-s">Massive 免費方案是個人授權，資料只能自己看，所以美股不放在公開網站。詳細步驟見 README「美股設定」。</p></section>
     <section class="card"><div class="card-h"><h3>匯出／匯入</h3><small class="muted">備份，或不連 GitHub 也能手動搬移到另一台裝置</small></div>
       <h4>匯出</h4>
       <div class="toolbar"><button class="btn primary" id="bk-file">下載備份檔</button><button class="btn" id="bk-copy">複製備份代碼</button></div>
@@ -1228,24 +1351,51 @@ function installHTML() {
   return `<section class="card"><div class="card-h"><h3>安裝到手機主畫面</h3><small class="muted">像 App 一樣開啟，沒網路時也能看上次的資料</small></div>${body}</section>`;
 }
 
+// 台股／美股切換：存在 'mkt'（會同步），切換後重新載入，各頁改用該市場的資料與自選、資產
+function setupMarket() {
+  if (isUS) { const f = document.querySelector('.foot'); if (f) f.innerHTML = '資料來源：Massive（收盤、配息、分割、SEC 申報索引、內部人交易、放空資料，個人授權僅供自己使用）、美國證管會 SEC EDGAR（產業代碼、財報數字、13F 機構持股、Form 144）。每日盤後更新，僅供參考，不構成投資建議。圖表使用 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts。'; }
+  const seg = $('#mkt-seg');
+  seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.m === MKT));
+  seg.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-m]');
+    if (!b || b.dataset.m === MKT) return;
+    store.set('mkt', b.dataset.m);
+    const [, name = 'market'] = location.hash.split('/');
+    location.hash = ['screener', 'watch', 'assets', 'settings'].includes(name) ? `#/${name}` : '#/market';
+    location.reload();
+  });
+  document.body.classList.toggle('us', isUS);
+  if (isUS) {
+    $('#search').placeholder = '輸入代號或名稱，例如 AAPL、NVDA';
+    $('.side-h').firstChild.textContent = '美股自選 ';
+  }
+}
+
 async function init() {
+  setupMarket();
   setupSearch();
   const meta = await getMeta();
-  const badge = $('#mode');
-  // 版本與最新資料更新時間
+  if (isUS && usDataError() && !demoMode()) {
+    const b = $('#us-banner');
+    b.innerHTML = `${esc(usDataError().message)}。<a href="#/settings">前往設定</a>`;
+    b.hidden = false;
+  }
+  // 最新資料更新時間（和同步狀態合併顯示在右上角）
   if (demoMode()) {
-    badge.textContent = `v${APP_VERSION}・尚未更新資料`; badge.className = 'badge ver';
-    badge.title = '目前顯示示範資料';
+    dataInfo = { text: '示範資料', tip: '目前顯示示範資料', live: false };
     $('#demo-banner').hidden = false;
+    if (isUS) $('#demo-banner').innerHTML = '目前顯示的是<b>美股示範資料</b>（隨機產生，不代表真實行情）。完成美股設定後，會改用你私人儲存庫裡的真實收盤資料。';
+  } else if (isUS && usDataError()) {
+    dataInfo = { text: '美股未設定', tip: usDataError().message, live: false };
   } else {
     const u = (meta.updated || '').replace('T', ' ').slice(5, 16).replace('-', '/');
-    badge.textContent = `v${APP_VERSION}・${u} 更新`; badge.className = 'badge ver live';
-    badge.title = `資料日期 ${ymd(meta.latest)}，更新時間 ${ymd(meta.updated).replace('T', ' ')}`;
+    dataInfo = { text: `${u} 更新`, tip: `資料日期 ${ymd(meta.latest)}，更新時間 ${ymd(meta.updated).replace('T', ' ')}`, live: true };
   }
+  syncBadge();
   window.addEventListener('hashchange', route);
   route();
   setupPWA();
-  popupAlerts().catch(() => {});
+  if (!isUS) popupAlerts().catch(() => {});
   // 跨裝置同步：開啟時、以及切回這個分頁時（間隔至少 30 秒）從雲端拉最新設定
   syncBadge();
   sync.onStatus(syncBadge);

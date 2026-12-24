@@ -7,6 +7,12 @@ const EV_MARK = {
   exdiv: ['息', '#16a34a', 'k-ex', '除權息', 'coin', '除權息'], conf: ['法', '#2563eb', 'k-conf', '法說會', 'mic', '法說會'], agm: ['股', '#7c3aed', 'k-agm', '股東會', 'people', '股東會'],
   fin: ['財', '#475569', 'k-fin', '財報', 'doc', '財報'], cb: ['債', '#db2777', 'k-cb', '可轉債', 'swap', '可轉債'], gdr: ['海', '#db2777', 'k-gdr', '海外籌資', 'globe', '海外籌資'],
   bond: ['債', '#db2777', 'k-bond', '公司債', 'scroll', '公司債'], cap: ['增', '#ea580c', 'k-cap', '現金增資', 'plus', '現增'], other: ['訊', '#64748b', '', '重大訊息', 'bell', '訊息'],
+  // 美股
+  k8: ['訊', '#64748b', 'k-ev', '重大事件', 'bell', '8-K'], offer: ['增', '#ea580c', 'k-cap', '增資發行', 'plus', '增資'],
+  f144: ['賣', '#b91c1c', 'k-sell', '預計賣股', 'down', '144'], holder: ['股', '#7c3aed', 'k-agm', '大股東', 'people', '大股東'],
+  lockup: ['解', '#9333ea', 'k-lock', '解禁', 'unlock', '解禁'], insb: ['買', '#dc2626', 'k-high', '內部人買進', 'up', '內部人買'],
+  inss: ['賣', '#059669', 'k-sell', '內部人賣出', 'down', '內部人賣'],
+  split: ['分', '#0891b2', 'k-split', '分割合併', 'swap', '分割'],
 };
 const svgI = (d) => `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const EV_ICON = {
@@ -18,6 +24,9 @@ const EV_ICON = {
   globe: svgI('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/>'),
   scroll: svgI('<path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7"/><path d="M6 4a2 2 0 0 0-2 2v2h4V6a2 2 0 0 0-2-2zM10 9h6M10 13h6"/>'),
   plus: svgI('<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/>'),
+  up: svgI('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+  down: svgI('<path d="M12 5v14M6 13l6 6 6-6"/>'),
+  unlock: svgI('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/>'),
   bell: svgI('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
 };
 
@@ -286,7 +295,7 @@ export class KChart {
       kinds.forEach((k, i) => {
         const m = EV_MARK[k] || EV_MARK.other;
         const top = Math.max(2, y - 28 - i * 25);
-        const label = k === 'exdiv' ? (arr.find((e) => e.kind === 'exdiv')?.title || m[5]) : m[5];
+        const label = k === 'exdiv' || k === 'split' ? (arr.find((e) => e.kind === k)?.title || m[5]) : m[5];
         html += `<span class="ev-ico${i ? ' up' : ''}" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;--c:${m[1]}">${EV_ICON[m[4]]}<em>${esc(label)}</em></span>`;
       });
     }

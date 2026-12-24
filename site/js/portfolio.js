@@ -9,8 +9,16 @@
 //
 // 成本採「平均成本法」：買進成本含手續費；賣出時以當下平均成本計算已實現損益；配股以 0 成本加入股數。
 
-export const DEFAULT_CFG = { disc: 1, minFee: 20, minFeeOdd: 1, netUnreal: true, autoDiv: true, divFee: 10 };
+// 台股券商手續費不足 20 元以 20 元計（整股、零股皆同），可在設定中自行調整
+export const DEFAULT_CFG = { disc: 1, minFee: 20, minFeeOdd: 20, netUnreal: true, autoDiv: true, divFee: 10 };
 export const FEE_RATE = 0.001425;
+// 美股（紀錄存在 'pfTx@us'）：手續費依比例＋最低收費（多數美國券商為 0），沒有證交稅；股利預扣 30% 稅
+export const DEFAULT_CFG_US = { us: true, feeRate: 0, minFee: 0, netUnreal: true, autoDiv: true, divTax: 30 };
+
+// 金額四捨五入：台股到元，美股到分（setMoneyMode 由資產頁依市場設定）
+let SCALE = 1;
+export function setMoneyMode(us) { SCALE = us ? 100 : 1; }
+export const rnd = (x) => Math.round(x * SCALE) / SCALE;
 
 export const isETF = (code) => /^00/.test(code || '');
 export function taxRate(code, dayTrade) {
@@ -20,9 +28,10 @@ export function taxRate(code, dayTrade) {
 
 // 依設定估算手續費與證交稅（使用者仍可手動修改）
 export function calcFees(cfg, { side, code, price, qty, dayTrade = false }) {
-  const c = { ...DEFAULT_CFG, ...(cfg || {}) };
+  const c = { ...(cfg?.us ? DEFAULT_CFG_US : DEFAULT_CFG), ...(cfg || {}) };
   const amt = (price || 0) * (qty || 0);
   if (!amt) return { fee: 0, tax: 0, amt: 0 };
+  if (c.us) return { fee: amt ? rnd(Math.max(c.minFee || 0, (amt * (c.feeRate || 0)) / 100)) : 0, tax: 0, amt: rnd(amt) };
   const odd = qty % 1000 !== 0 && qty < 1000;
   const min = odd ? c.minFeeOdd : c.minFee;
   const fee = Math.max(min, Math.floor(amt * FEE_RATE * (c.disc || 1)));
@@ -32,11 +41,11 @@ export function calcFees(cfg, { side, code, price, qty, dayTrade = false }) {
 
 // 交割金額：買進為支出（負），賣出為收入（正）
 export function settle(t) {
-  const amt = Math.round(t.price * t.qty);
+  const amt = rnd(t.price * t.qty);
   return t.type === 'buy' ? -(amt + (t.fee || 0)) : amt - (t.fee || 0) - (t.tax || 0);
 }
 
-const ORDER = { cash: 0, buy: 1, div: 2, sell: 3 };
+const ORDER = { cash: 0, split: 0.5, buy: 1, div: 2, sell: 3 }; // 分割在當天買賣之前生效
 export function activeList(coll) {
   return Object.values(coll || {})
     .filter((t) => t && !t.del && t.type && t.date)
@@ -46,7 +55,7 @@ export function activeList(coll) {
 // 逐筆計算庫存、已實現損益、股利、現金
 export function compute(list, { upTo } = {}) {
   const pos = {};
-  const realized = [], divs = [], warn = [], closed = [];
+  const realized = [], divs = [], warn = [], closed = [], splits = [];
   let cash = 0, deposit = 0, fees = 0, taxes = 0, hasCash = false;
   // 每檔：目前這一輪（上次出清後到現在）的股數與成本；all* 為所有輪次合計（歷史）
   const newCycle = (d) => ({ start: d, buyQty: 0, stockQty: 0, cost: 0, sellQty: 0, sellAmt: 0, proceeds: 0, realized: 0, div: 0, fees: 0, taxes: 0, n: 0, ids: [] });
@@ -54,11 +63,19 @@ export function compute(list, { upTo } = {}) {
   for (const t of list) {
     if (upTo && t.date > upTo) break;
     if (t.type === 'cash') { cash += t.amount || 0; deposit += t.amount || 0; hasCash = true; continue; }
+    if (t.type === 'split') { // 股票分割／合併：股數依比例調整，總成本不變；沒有持股就不影響
+      const p = pos[t.code];
+      if (!p || p.qty <= 0 || !t.sfrom || !t.sto) continue;
+      const nq = +(p.qty * t.sto / t.sfrom).toFixed(6), d = nq - p.qty;
+      p.qty = nq; p.cyc.stockQty += d; p.cyc.ids.push(t.id);
+      splits.push({ id: t.id, date: t.date, code: t.code, name: p.name, sfrom: t.sfrom, sto: t.sto, before: nq - d, after: nq });
+      continue;
+    }
     const p = P(t);
     if (t.name) p.name = t.name;
     if (t.type === 'buy') {
       if (p.qty === 0) { p.first = t.date; if (!p.cyc.n || p.cyc.closed) p.cyc = newCycle(t.date); }
-      const c = Math.round(t.price * t.qty) + (t.fee || 0);
+      const c = rnd(t.price * t.qty) + (t.fee || 0);
       p.qty += t.qty;
       p.cost += c; p.allBuy += c;
       Object.assign(p.cyc, { buyQty: p.cyc.buyQty + t.qty, cost: p.cyc.cost + c, fees: p.cyc.fees + (t.fee || 0), n: p.cyc.n + 1 }); p.cyc.ids.push(t.id);
@@ -67,14 +84,14 @@ export function compute(list, { upTo } = {}) {
       let q = t.qty;
       if (q > p.qty) { warn.push({ id: t.id, msg: `${t.date} 賣出 ${p.name} ${t.qty} 股，超過當時持股 ${p.qty} 股` }); q = p.qty; }
       const avg = p.qty ? p.cost / p.qty : 0;
-      const costOut = Math.round(avg * q);
+      const costOut = rnd(avg * q);
       const ratio = t.qty ? q / t.qty : 0;
-      const proceeds = Math.round((Math.round(t.price * t.qty) - (t.fee || 0) - (t.tax || 0)) * ratio);
+      const proceeds = rnd((rnd(t.price * t.qty) - (t.fee || 0) - (t.tax || 0)) * ratio);
       const pnl = proceeds - costOut;
       p.qty -= q; p.cost -= costOut;
       if (p.qty === 0) p.cost = 0;
       p.realized += pnl; p.allSell += proceeds;
-      Object.assign(p.cyc, { sellQty: p.cyc.sellQty + q, sellAmt: p.cyc.sellAmt + Math.round(t.price * q), proceeds: p.cyc.proceeds + proceeds, realized: p.cyc.realized + pnl,
+      Object.assign(p.cyc, { sellQty: p.cyc.sellQty + q, sellAmt: p.cyc.sellAmt + rnd(t.price * q), proceeds: p.cyc.proceeds + proceeds, realized: p.cyc.realized + pnl,
         fees: p.cyc.fees + (t.fee || 0), taxes: p.cyc.taxes + (t.tax || 0), n: p.cyc.n + 1 }); p.cyc.ids.push(t.id);
       // 出清（股數歸零）：這一輪結束，記錄起來
       if (p.qty === 0 && !p.cyc.closed) {
@@ -99,7 +116,7 @@ export function compute(list, { upTo } = {}) {
       divs.push({ id: t.id, date: t.date, code: t.code, name: p.name, cash: t.cash || 0, sh: t.sh || 0, fee: t.fee || 0, net });
     }
   }
-  return { pos, realized, divs, closed, cash, deposit, fees, taxes, hasCash, warn };
+  return { pos, realized, divs, closed, splits, cash, deposit, fees, taxes, hasCash, warn };
 }
 
 // 目前庫存（含現價、未實現損益）。price(code) 回傳 { close, chg } 或 null
@@ -110,7 +127,7 @@ export function holdings(res, price, cfg) {
     if (p.qty <= 0) continue;
     const q = price(p.code) || {};
     const close = q.close ?? (p.cost / p.qty);
-    const mv = Math.round(close * p.qty);
+    const mv = rnd(close * p.qty);
     const est = c.netUnreal ? calcFees(c, { side: 'sell', code: p.code, price: close, qty: p.qty }) : { fee: 0, tax: 0 };
     const net = mv - est.fee - est.tax;
     const avg = p.cost / p.qty;
@@ -119,7 +136,7 @@ export function holdings(res, price, cfg) {
     rows.push({
       code: p.code, name: p.name, qty: p.qty, cost: p.cost, avg, close, chg: q.chg ?? 0, hasPrice: q.close != null,
       mv, pnl: net - p.cost, pct: p.cost ? ((net - p.cost) / p.cost) * 100 : 0,
-      today: Math.round((q.chg ?? 0) * p.qty), be: avg / (1 - r), divAvg: (p.cost - p.cyc.div) / p.qty, div: p.div, realized: p.realized,
+      today: rnd((q.chg ?? 0) * p.qty), be: avg / (1 - r), divAvg: (p.cost - p.cyc.div) / p.qty, div: p.div, realized: p.realized,
       // 歷史（含之前已出清的輪次）：淨投入＝所有買進成本－所有賣出淨額－所有股利
       histCost: p.allBuy - p.allSell - p.div, histAvg: (p.allBuy - p.allSell - p.div) / p.qty, allBuy: p.allBuy,
       histPnl: net - (p.allBuy - p.allSell - p.div), histPct: p.allBuy ? ((net - (p.allBuy - p.allSell - p.div)) / p.allBuy) * 100 : 0,
@@ -168,13 +185,17 @@ export function history(list, series) {
   const pos = {}; // code -> {qty, cost}
   let cash = 0, deposit = 0;
   const hasCash = list.some((t) => t.type === 'cash');
+  // 股價序列已做分割調整：分割前的市值＝當時股數 × 調整後股價 × 之後的分割比例
+  const sp = list.filter((t) => t.type === 'split' && t.sfrom && t.sto);
+  const fac = (c, d) => sp.reduce((m, t) => (t.code === c && t.date > d ? m * (t.sto / t.sfrom) : m), 1);
   for (const d of dates) {
     let f = 0, inc = 0;
     for (; i < list.length && list[i].date <= d; i++) {
       const t = list[i];
       if (t.type === 'cash') { cash += t.amount || 0; deposit += t.amount || 0; f += t.amount || 0; continue; }
       const p = (pos[t.code] ??= { qty: 0, cost: 0 });
-      if (t.type === 'buy') { p.qty += t.qty; p.cost += Math.round(t.price * t.qty) + (t.fee || 0); cash += settle(t); last[t.code] ??= t.price; if (!hasCash) f -= settle(t); }
+      if (t.type === 'split') { if (t.sfrom && t.sto) p.qty = +(p.qty * t.sto / t.sfrom).toFixed(6); continue; }
+      if (t.type === 'buy') { p.qty += t.qty; p.cost += rnd(t.price * t.qty) + (t.fee || 0); cash += settle(t); last[t.code] ??= t.price; if (!hasCash) f -= settle(t); }
       else if (t.type === 'sell') { const q = Math.min(t.qty, p.qty); const avg = p.qty ? p.cost / p.qty : 0; p.qty -= q; p.cost = p.qty ? p.cost - avg * q : 0; cash += settle(t); if (!hasCash) f -= settle(t); }
       else if (t.type === 'div') { p.qty += t.sh || 0; const net = (t.cash || 0) - (t.fee || 0); cash += net; if (!hasCash) inc += net; }
     }
@@ -182,9 +203,9 @@ export function history(list, series) {
     for (const [c, p] of Object.entries(pos)) {
       const s = series[c];
       if (s) { while (idx[c] < s.length && s[idx[c]][0] <= d) { last[c] = s[idx[c]][1]; idx[c]++; } }
-      if (p.qty > 0) { mv += p.qty * (last[c] ?? p.cost / p.qty); cost += p.cost; }
+      if (p.qty > 0) { mv += last[c] != null ? p.qty * last[c] * (sp.length ? fac(c, d) : 1) : p.cost; cost += p.cost; }
     }
-    out.push(hasCash ? { d, v: Math.round(cash + mv), base: Math.round(deposit), f, inc: 0 } : { d, v: Math.round(mv), base: Math.round(cost), f, inc });
+    out.push(hasCash ? { d, v: rnd(cash + mv), base: rnd(deposit), f, inc: 0 } : { d, v: rnd(mv), base: rnd(cost), f, inc });
   }
   return out;
 }
@@ -252,6 +273,7 @@ export function cashFlows(list, final, today) {
 
 // 股利費用：匯費（有現金股利時）＋二代健保補充保費（單次現金＋配股面額達 2 萬元，扣 2.11%）
 export function divFee(cfg, cash, sh) {
+  if (cfg?.us) return rnd((cash * (cfg.divTax ?? 30)) / 100); // 美股：預扣稅
   const c = { ...DEFAULT_CFG, ...(cfg || {}) };
   const base = cash + sh * 10;
   return (cash > 0 ? c.divFee || 0 : 0) + (base >= 20000 ? Math.round(base * 0.0211) : 0);
@@ -285,13 +307,39 @@ export function autoDividends(coll, divData, cfg, today) {
       if (cur && !cur.del) { const t = { id, del: 1, auto: 1 }; out.push(t); work.delete(id); }
       continue;
     }
-    const cash = Math.round(qty * (cps || 0)), sh = Math.floor((qty * (stk || 0)) / 1000);
+    const cash = rnd(qty * (cps || 0)), sh = Math.floor((qty * (stk || 0)) / 1000);
     if (!cash && !sh) continue;
     const name = prior.find((t) => t.code === code && t.name)?.name || code;
     const rec = { id, type: 'div', auto: 1, ex, date: ex, code, name, hq: qty, dps: cps || 0, sps: +((stk || 0) / 100).toFixed(4), cash, sh, fee: divFee(cfg, cash, sh) };
     const same = cur && !cur.del && ['date', 'code', 'hq', 'dps', 'cash', 'sh', 'fee'].every((k) => cur[k] === rec[k]);
     if (!same) out.push({ ...rec, c: cur?.c || Date.now() });
     work.set(id, rec);
+  }
+  return out;
+}
+
+// 自動登記股票分割／合併（美股）：splitData = { code: [[生效日, 分割前, 分割後]] }
+// 生效日前有持股才登記；使用者刪除過的不再加回
+export function autoSplits(coll, splitData, today) {
+  const all = Object.values(coll || {});
+  const out = [];
+  const first = {};
+  for (const t of all) if (!t.del && t.type === 'buy' && (!first[t.code] || t.date < first[t.code])) first[t.code] = t.date;
+  for (const [code, ss] of Object.entries(splitData || {})) {
+    for (const [d, sf, st] of ss || []) {
+      if (d > today || !sf || !st) continue;
+      const id = `sp-${code}-${d}`, cur = coll[id]?.del && coll[id]?.auto ? null : coll[id];
+      if (cur?.del) continue; // 使用者刪除過：不再自動加回
+      // 已經手動記過同一次分割（前後 7 天內）就不重複
+      if (!cur && all.some((t) => !t.del && t.type === 'split' && !t.auto && t.code === code && t.date >= shift(d, -7) && t.date <= shift(d, 7))) continue;
+      if (!cur && !(first[code] && first[code] < d)) continue;
+      const prior = activeList(Object.fromEntries(all.filter((t) => t.id !== id && t.date < d).map((t) => [t.id, t])));
+      const qty = compute(prior).pos[code]?.qty || 0;
+      if (qty <= 0) { if (cur) out.push({ id, del: 1, auto: 1 }); continue; }
+      if (cur) continue;
+      const name = prior.find((t) => t.code === code && t.name)?.name || code;
+      out.push({ id, type: 'split', auto: 1, date: d, code, name, sfrom: sf, sto: st, c: Date.now() });
+    }
   }
   return out;
 }

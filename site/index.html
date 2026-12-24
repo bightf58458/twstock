@@ -29,14 +29,17 @@
       <a href="#/watch" data-nav="watch">自選</a>
       <a href="#/assets" data-nav="assets">資產</a>
     </nav>
-    <div class="search-wrap">
-      <input id="search" type="search" placeholder="輸入代號或名稱，例如 2330、台積電" autocomplete="off" enterkeyhint="search" />
-      <div id="suggest" class="suggest" hidden></div>
+    <div class="tb-row2">
+      <div class="search-wrap">
+        <input id="search" type="search" placeholder="輸入代號或名稱，例如 2330、台積電" autocomplete="off" enterkeyhint="search" />
+        <div id="suggest" class="suggest" hidden></div>
+      </div>
+      <div class="mkt-seg" id="mkt-seg" role="group" aria-label="切換台股／美股"><button data-m="tw">台股</button><button data-m="us">美股</button></div>
     </div>
-    <a href="#/settings" id="sync-badge" class="badge sync">未同步</a>
-    <span id="mode" class="badge">…</span>
+    <a href="#/settings" id="mode" class="badge st" data-sync="off"><i class="dot" aria-hidden="true"></i><span id="mode-t">…</span></a>
     <a href="#/settings" data-nav="settings" class="set-ico" title="設定" aria-label="設定"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></a>
   </header>
+  <div id="us-banner" class="demo-banner" hidden></div>
   <div id="demo-banner" class="demo-banner" hidden>目前沒有讀到真實資料，畫面為<b>隨機產生的示範資料</b>，不代表真實行情。部署到 GitHub Pages 並完成第一次資料更新後，就會顯示證交所／櫃買中心／集保的真實資料。</div>
 
   <div class="layout">

@@ -189,6 +189,27 @@ export function disconnect() {
   listeners.forEach((f) => f(status));
 }
 
+// ---------------- 讀取私人儲存庫裡的美股資料（usdata 分支） ----------------
+// 美股資料只能自己看（Massive 免費方案是個人授權），所以存在私人儲存庫，用同步金鑰讀取。
+export async function readPrivate(path, ref = 'usdata') {
+  if (!cfg) throw new Error('美股資料存在你的私人儲存庫：請先到「設定」連接跨裝置同步，再依說明完成美股設定');
+  let r;
+  try {
+    r = await fetch(`${API}/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`, {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github.raw+json', 'X-GitHub-Api-Version': '2022-11-28' },
+    });
+  } catch {
+    throw new Error('無法連線到 GitHub 讀取美股資料（請確認網路）');
+  }
+  if (r.status === 404) {
+    throw new Error(path.includes('/stock/') ? '查無此股票的資料'
+      : '私人儲存庫裡還沒有美股資料：請確認已完成美股設定，並在私人儲存庫的 Actions 執行過一次「美股資料更新」');
+  }
+  if (!r.ok) throw new Error(errText(r.status));
+  return r.json();
+}
+
 // ---------------- 匯出／匯入（檔案或代碼） ----------------
 
 export function backupObject() {
