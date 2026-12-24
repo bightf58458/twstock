@@ -1,8 +1,8 @@
 // 知富寶 Service Worker：讓網站可以「加入主畫面」像 App 一樣開啟，並在沒有網路時顯示上次的資料。
 // 改版時請把 VERSION 改成和 js/app.js 的 APP_VERSION 一樣，舊快取會自動清掉。
 // 版本號不變、只做小修改時，改 BUILD（例如日期）即可讓已安裝的 App 收到更新。
-const VERSION = '1.3';
-const BUILD = '20261224h';
+const VERSION = '1.3.1';
+const BUILD = '20261224d';
 const CACHE = `twstock-${VERSION}-${BUILD}`;
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'logo.svg',

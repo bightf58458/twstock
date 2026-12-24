@@ -14,7 +14,7 @@ import { DEFAULT_CFG, activeList, compute, holdings } from './portfolio.js';
 const $ = (s, el = document) => el.querySelector(s);
 let view = $('#view');
 // 網站版本（每次改版時更新）
-export const APP_VERSION = '1.3';
+export const APP_VERSION = '1.3.1';
 let cleanup = [];
 const LWC = window.LightweightCharts;
 
@@ -545,8 +545,12 @@ function relabelMA(sel, p) {
 function renderTech(s, body) {
   const n = store.get('paneCount', 2);
   // 美股沒有籌碼資料：副圖只能選技術指標，原本選籌碼的換成技術指標
-  const modes = store.get('paneModes', ['fi', 'kd', 'margin']).map((m, i) => (isUS && PANES[m]?.group !== '技術' ? ['vol', 'kd', 'macd'][i] : m));
-  const opts = Object.entries(PANES).filter(([, v]) => v.group !== '大盤' && (!isUS || v.group === '技術')).reduce((acc, [k, v]) => ((acc[v.group] ||= []).push([k, v.name]), acc), {});
+  // 主圖底部已經有成交量，副圖不提供「成交量」；之前選了成交量的改成其他技術指標
+  const modes = store.get('paneModes', ['fi', 'kd', 'margin']).slice(0, 3);
+  for (let i = 0; i < 3; i++) {
+    if (!modes[i] || (isUS && PANES[modes[i]]?.group !== '技術') || modes[i] === 'vol') modes[i] = ['kd', 'macd', 'rsi', 'bias'].find((k) => !modes.includes(k)) || 'kd';
+  }
+  const opts = Object.entries(PANES).filter(([k, v]) => k !== 'vol' && v.group !== '大盤' && (!isUS || v.group === '技術')).reduce((acc, [k, v]) => ((acc[v.group] ||= []).push([k, v.name]), acc), {});
   const select = (i) => `<select data-pane="${i}" aria-label="副圖${i + 1}指標">${Object.entries(opts).map(([g, list]) => `<optgroup label="${g}">${list.map(([k, v]) => `<option value="${k}" ${k === modes[i] ? 'selected' : ''}>${v}</option>`).join('')}</optgroup>`).join('')}</select>`;
   body.innerHTML = `<section class="card chart-card">
     <div class="toolbar">${segHTML('period', [['D', '日K'], ['W', '週K'], ['M', '月K']], 'D')}
@@ -556,7 +560,7 @@ function renderTech(s, body) {
       <label class="muted small-l">副圖 ${segHTML('pane-n', [['1', '1'], ['2', '2'], ['3', '3']], String(n))}</label></div>
     <div class="legend" id="legend"></div><div class="legend cyq-info" id="cyq-info"></div><div class="chart chart-main" id="main-chart"></div>
     ${Array.from({ length: n }, (_, i) => `<div class="pane-h">${select(i)}<div class="legend" id="pl-${i}"></div></div><div class="chart chart-sub" id="pc-${i}"></div>`).join('')}
-    <p class="muted pad-s">共 ${s._rows.length} 個交易日・拖曳或縮放主圖，副圖會跟著移動・${isUS ? '副圖可切換成交量、KD、MACD、RSI 等技術指標' : '副圖可切換外資、投信、融資、借券、大戶等籌碼指標'}</p>
+    <p class="muted pad-s">共 ${s._rows.length} 個交易日・拖曳或縮放主圖，副圖會跟著移動・${isUS ? '副圖可切換 KD、MACD、RSI、乖離率等技術指標（成交量在主圖底部）' : '副圖可切換外資、投信、融資、借券、大戶等籌碼指標'}</p>
     <p class="muted pad-s">籌碼分布：以每日成交量與換手率估算近一年各價位的持有成本（舊籌碼依換手率逐日衰減），紅色為獲利籌碼、藍色為套牢籌碼；移動十字線可看各日期當時的分布。屬估算值，僅供參考。</p></section>`;
   const chart = new KChart({ main: $('#main-chart'), legend: $('#legend'), cyqInfo: $('#cyq-info'), issued: s.info.issued_shares, volLabel: U.vol, params: getParams(store), maOn: store.get('maOn', [0, 1, 2, 3]),
     panes: Array.from({ length: n }, (_, i) => ({ el: $('#pc-' + i), legendEl: $('#pl-' + i), mode: modes[i] })) });
@@ -957,7 +961,7 @@ async function renderScreener(arg) {
     let rows = [...map.values()].filter((x) => (mode === 'and' ? sel.every((i) => x.hits[i]) : true));
     const showCols = sel.length <= 3;
     const cols = [['code', '代號'], ['name', '名稱'], ['close', '收盤'], ['pct', '漲跌%'],
-      ...(showCols ? sel.map((i) => [i, `${byId[i].name}・${byId[i].cols[4]}`]) : []), ['n', '符合'], ['ev', '近期重大訊息']];
+      ...(showCols ? sel.map((i) => [i, `${byId[i].name}・${byId[i].cols[4]}`]) : []), ['ev', '近期重大訊息']];
     const val = (x, k) => (k === 'n' ? Object.keys(x.hits).length : k === 'ev' ? upcoming(ev, x.code)?.[0] || '9999' : byId[k] ? x.hits[k]?.[0] ?? null : x[k]);
     rows.sort((a, z) => (sortI == null ? (val(z, 'n') - val(a, 'n')) || (z.pct - a.pct) : dir * ((val(a, cols[sortI][0]) ?? -Infinity) > (val(z, cols[sortI][0]) ?? -Infinity) ? 1 : -1)));
     $('#sc-title').textContent = sel.map((i) => byId[i].name).join(mode === 'and' ? ' ＋ ' : ' 或 ');
@@ -966,7 +970,6 @@ async function renderScreener(arg) {
     $('#sc-res').innerHTML = rows.length ? `<div class="scroll"><table class="tbl rank sortable"><thead><tr>${cols.map(([, h], i) => `<th data-i="${i}">${esc(h)}</th>`).join('')}<th></th></tr></thead><tbody>
       ${rows.slice(0, 200).map((x) => `<tr data-code="${esc(x.code)}"><td><b>${esc(x.code)}</b></td><td>${esc(x.name)}</td><td class="${cls(x.pct)}">${fmtPrice(x.close)}</td><td class="${cls(x.pct)}">${pctTxt(x.pct)}</td>
         ${showCols ? sel.map((i) => `<td>${cell(x.hits[i]?.[0])}</td>`).join('') : ''}
-        <td><span class="hitn" title="${esc(Object.keys(x.hits).map((i) => byId[i].name).join('、'))}">${Object.keys(x.hits).length}/${sel.length}</span></td>
         <td class="evcell">${(() => { const e = upcoming(ev, x.code); return e ? evBadge(e) : '<span class="muted">—</span>'; })()}</td>
         <td><button class="x star-s ${inWatch(x.code) ? 'on' : ''}" data-w="${esc(x.code)}" aria-label="加入自選">${inWatch(x.code) ? '★' : '☆'}</button></td></tr>`).join('')}</tbody></table></div>`
       : '<div class="muted pad">沒有股票同時符合這些條件，可以改成「任一符合」或減少條件</div>';
@@ -1286,8 +1289,19 @@ function renderSettings() {
 
 // ---------------- 路由 ----------------
 // 上一頁：在站內有瀏覽紀錄就回上一頁並還原捲動位置，否則回大盤
-let navDepth = 0, restoreNext = false, lastHash = location.hash;
+let navDepth = 0, restoreNext = false, lastHash = location.hash, replacing = false;
 const scrollPos = {};
+// 同一檔個股切換分頁（技術分析、籌碼…）不另外留瀏覽紀錄：「返回」直接離開個股，回到點進來之前的頁面
+const stockOf = (h) => (h.match(/^#\/stock\/([^/]+)/) || [])[1]?.toUpperCase();
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#/stock/"]');
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+  const h = a.getAttribute('href');
+  if (!stockOf(location.hash) || stockOf(h) !== stockOf(location.hash) || h === location.hash) return;
+  e.preventDefault();
+  replacing = true;
+  location.replace(h);
+});
 function goBack() {
   if (navDepth > 1) { restoreNext = true; navDepth -= 2; history.back(); } else go('#/market');
 }
@@ -1297,7 +1311,7 @@ function route() {
   cleanup = [];
   scrollPos[lastHash] = window.scrollY;
   lastHash = location.hash;
-  navDepth++;
+  if (replacing) replacing = false; else navDepth++;
   const fresh = view.cloneNode(false); // 換掉容器以移除上一頁綁定的事件
   view.replaceWith(fresh);
   view = fresh;

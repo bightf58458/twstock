@@ -743,3 +743,14 @@ button.card.idx.pick.sel { border-color: var(--accent); box-shadow: 0 0 0 1px va
 .stat-3 .r3 span { color: var(--muted); }
 .stat-3 .r3 b { font-size: 15px; text-align: right; }
 .k-split { background: #0c3442; color: #67e8f9; }
+/* 兩欄輸入框頂端對齊；說明文字放在兩欄下方 */
+.pf-two.pf-top { align-items: start; }
+.pf-hint { display: block; margin-top: -4px; }
+.pf-two { align-items: start; }
+/* 「儲存並再記一筆」：次要的強調按鈕 */
+.btn.primary.ghost-p { background: transparent; color: var(--accent); border-color: var(--accent); }
+.btn.primary.ghost-p:hover { background: var(--accent-soft, #2a2110); }
+/* 數量欄：美股沒有張／股切換時佔滿整行 */
+.pf-qty { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.pf-qty > label { flex: 1 1 200px; }
+.pf-qty > .seg, .pf-qty > .btn { align-self: flex-end; height: 42px; min-height: 42px; }
