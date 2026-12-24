@@ -19,6 +19,20 @@ SBL = ["sbl_sell", "sbl_bal"]
 VAL = ["pe", "pb", "dy"]
 
 
+# 整體時間上限：GitHub Actions 有 340 分鐘的硬上限，超過會被強制中止、網站也不會部署。
+# 這裡預留時間給「保存資料庫、匯出、部署」，時間快到就停止抓取，沒抓完的下次執行自動接續。
+_DEADLINE = None
+
+
+def time_left():
+    return None if _DEADLINE is None else _DEADLINE - time.time()
+
+
+def out_of_time(margin=0):
+    left = time_left()
+    return left is not None and left <= margin
+
+
 def _ts():
     return now().isoformat(timespec="seconds")
 
@@ -155,8 +169,12 @@ def update_days(days):
         dates.append(t)
     dates = list(reversed(dates))  # 新到舊
     for i, d in enumerate(dates, 1):
+        if out_of_time():
+            log.warning("時間快到了，先抓到 %s 為止（還剩 %d 天沒抓），下次執行會接著補", dates[i - 2] if i > 1 else '-', len(dates) - i + 1)
+            break
         log.info("[%d/%d] %s", i, len(dates), d)
         update_date(d)
+        db.conn().commit()
 
 
 # ---------------- 產業別 / 月營收 ----------------
@@ -436,17 +454,24 @@ def prune():
         db.conn().commit()
 
 
-def run(days=5, tdcc_seconds=TDCC_BACKFILL_SECONDS):
+def run(days=5, tdcc_seconds=TDCC_BACKFILL_SECONDS, max_minutes=None):
+    global _DEADLINE
+    _DEADLINE = time.time() + max_minutes * 60 if max_minutes else None
     errors.clear()
     db.init()
     update_industries()
     update_tags()
     update_days(days)
-    update_revenue()
-    update_events()
-    update_dividends()
-    update_financials()
-    tdcc_latest()
-    tdcc_backfill(tdcc_seconds)
+    # 之後各段都先檢查時間；時間不夠就跳過，下次執行再補
+    for name, fn in [("月營收", update_revenue), ("重大訊息", update_events), ("除權息", update_dividends),
+                     ("財報", update_financials), ("集保最新一週", tdcc_latest)]:
+        if out_of_time():
+            log.warning("時間快到了，略過「%s」，下次執行再補", name)
+            continue
+        fn()
+        db.conn().commit()
+    left = time_left()
+    if left is None or left > 60:
+        tdcc_backfill(int(min(tdcc_seconds, left - 60)) if left is not None else tdcc_seconds)
     prune()
     return errors

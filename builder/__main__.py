@@ -21,11 +21,12 @@ def main():
     p.add_argument("--days", type=int, default=5)
     p.add_argument("--tdcc-seconds", type=int, default=TDCC_BACKFILL_SECONDS)
     p.add_argument("--out", type=Path, default=SITE_DIR)
+    p.add_argument("--max-minutes", type=int, default=None, help="抓資料最多花幾分鐘，時間到就停，下次接續")
     a = p.parse_args()
 
     errs = []
     if a.cmd in ("update", "all"):
-        errs = update.run(a.days, a.tdcc_seconds)
+        errs = update.run(a.days, a.tdcc_seconds, a.max_minutes)
     if a.cmd in ("export", "all"):
         export.export(a.out)
     db.close()
