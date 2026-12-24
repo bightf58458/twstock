@@ -58,7 +58,7 @@ jobs:
           fi
 
       - name: 抓取資料
-        run: python -m builder update --days "${{ github.event.inputs.days || '5' }}" --tdcc-seconds "${{ github.event.inputs.tdcc_seconds || '900' }}"
+        run: python -m builder update --days "${{ github.event.inputs.days || '5' }}" --tdcc-seconds "${{ github.event.inputs.tdcc_seconds || '900' }}" --max-minutes 270
 
       - name: 保存資料庫到 db 分支
         if: always()
