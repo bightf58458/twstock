@@ -21,6 +21,7 @@ const sPct = (v) => { const r = Math.round((v || 0) * 100) / 100 || 0; return `<
 // 股數：美股最多到小數第 5 位（去掉多餘的 0），台股為整數
 const qtyNum = (q) => (q == null ? '-' : isUS ? (Math.round(q * 1e5) / 1e5 || 0).toLocaleString('zh-TW', { maximumFractionDigits: 5 }) : money(q));
 const qtyTxt = (q) => `${qtyNum(q)} 股`;
+const todayCell = (v) => { const r = isUS ? Math.round(v * 100) / 100 : Math.round(v); return `<b class="${cls(r)}">${r > 0 ? '+' : ''}${money(v)}</b>`; };
 function today() {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
@@ -365,6 +366,7 @@ function renderHold(body, st) {
       <td class="wname"><b>${esc(r.name)}</b><small class="muted">${esc(r.code)}${divSoon.has(r.code) ? ' <span class="kind exdiv">除權息</span>' : ''}</small></td>
       <td><b>${qtyNum(r.qty)}</b>${isUS ? '' : `<small class="muted">${r.qty >= 1000 ? `${+(r.qty / 1000).toFixed(3)} 張` : '零股'}</small>`}</td>
       <td>${r.hasPrice ? `<b class="${cls(r.chg)}">${fmtPrice(r.close)}</b>` : '<b class="muted" title="資料裡找不到這個代號的收盤價，市值與損益暫以成本計算">暫無報價</b>'}<small class="muted">${fmtNum(r.avg, 2)}</small></td>
+      <td>${r.hasPrice ? `${todayCell(r.today)}<small>${sPct(r.close - r.chg ? (r.chg / (r.close - r.chg)) * 100 : 0)}</small>` : '<span class="muted">—</span>'}</td>
       <td><b>${money(r.mv)}</b><small class="muted">${money(r.cost)}</small></td>
       <td><b class="${cls(Math.round(r.pnl))}">${r.pnl > 0 ? '+' : ''}${money(r.pnl)}</b><small>${sPct(r.pct)}</small></td>
       ${histCells(r)}</tr>`; };
@@ -375,15 +377,16 @@ function renderHold(body, st) {
     tbody = groups.map(([g, cs]) => {
       const rs = cs.map((c) => byCode.get(c));
       const mv = rs.reduce((s, r) => s + r.mv, 0), cost = rs.reduce((s, r) => s + r.cost, 0), pnl = rs.reduce((s, r) => s + r.pnl, 0);
+      const td = rs.reduce((s, r) => s + (r.today || 0), 0), tdBase = rs.reduce((s, r) => s + (r.mv - (r.today || 0)), 0);
       return `<tr class="grp" data-group="${esc(g)}">${editing ? dragCell('拖曳整個族群') : ''}<td colspan="3"><b>${esc(g)}</b> <small class="muted">${cs.length} 檔・占 ${st.S.mv ? ((mv / st.S.mv) * 100).toFixed(1) : 0}%</small></td>
-        <td><b>${money(mv)}</b><small class="muted">${money(cost)}</small></td><td><b class="${cls(Math.round(pnl))}">${pnl > 0 ? '+' : ''}${money(pnl)}</b><small>${sPct(cost ? (pnl / cost) * 100 : 0)}</small></td>${histCells(sumHist(rs))}</tr>${cs.map(row).join('')}`;
+        <td>${todayCell(td)}<small>${sPct(tdBase ? (td / tdBase) * 100 : 0)}</small></td><td><b>${money(mv)}</b><small class="muted">${money(cost)}</small></td><td><b class="${cls(Math.round(pnl))}">${pnl > 0 ? '+' : ''}${money(pnl)}</b><small>${sPct(cost ? (pnl / cost) * 100 : 0)}</small></td>${histCells(sumHist(rs))}</tr>${cs.map(row).join('')}`;
     }).join('');
   } else tbody = codes.map(row).join('');
   body.innerHTML = `<section class="card"><div class="card-h"><h3>庫存</h3><small class="muted">${rows.length} 檔・點一下看明細${st.conf.netUnreal ? '・損益已扣除預估賣出手續費與證交稅' : ''}</small></div>
     ${rows.length ? `${sortBarHTML('psort', HOLD_SORTS, sst, editing)}${editing ? `<p class="muted pad-s">按住 ⋮⋮ 拖曳，或用 ▲▼ 調整${sst.k === 'group' ? '；拖曳族群標題可移動整個族群，股票只能在同族群內移動' : ''}。</p>` : ''}
-    <div class="pf-hold-scroll"><table class="tbl rank pf-tbl ${editing ? 'editing' : ''}"><thead><tr>${editing ? '<th></th>' : ''}<th>股票</th><th>股數</th><th>現價<small>均價</small></th><th>市值<small>成本</small></th><th>損益<small>報酬率</small></th><th class="hist">歷史均價<small>歷史成本</small></th><th class="hist">歷史損益<small>報酬率</small></th></tr></thead><tbody>
+    <div class="pf-hold-scroll"><table class="tbl rank pf-tbl ${editing ? 'editing' : ''}"><thead><tr>${editing ? '<th></th>' : ''}<th>股票</th><th>股數</th><th>現價<small>均價</small></th><th>今日損益<small>漲跌幅</small></th><th>市值<small>成本</small></th><th>損益<small>報酬率</small></th><th class="hist">歷史均價<small>歷史成本</small></th><th class="hist">歷史損益<small>報酬率</small></th></tr></thead><tbody>
     ${tbody}
-    </tbody><tfoot><tr>${editing ? '<td></td>' : ''}<td>合計</td><td></td><td></td><td><b>${money(st.S.mv)}</b><small class="muted">${money(st.S.cost)}</small></td><td><b class="${cls(st.S.unreal)}">${st.S.unreal > 0 ? '+' : ''}${money(st.S.unreal)}</b><small>${sPct(st.S.cost ? (st.S.unreal / st.S.cost) * 100 : 0)}</small></td>${histCells(sumHist(rows))}</tr></tfoot></table></div>
+    </tbody><tfoot><tr>${editing ? '<td></td>' : ''}<td>合計</td><td></td><td></td><td>${todayCell(st.S.today)}<small>${sPct(st.S.todayPct)}</small></td><td><b>${money(st.S.mv)}</b><small class="muted">${money(st.S.cost)}</small></td><td><b class="${cls(st.S.unreal)}">${st.S.unreal > 0 ? '+' : ''}${money(st.S.unreal)}</b><small>${sPct(st.S.cost ? (st.S.unreal / st.S.cost) * 100 : 0)}</small></td>${histCells(sumHist(rows))}</tr></tfoot></table></div>
     <p class="muted pad-s">均價、成本、損益只計算目前這一輪（上次出清後）的持股。<b>歷史</b>欄位把同一檔股票之前已出清的交易也算進來：歷史成本＝所有買進成本－所有賣出所得－所有股利，歷史均價＝歷史成本 ÷ 目前股數（負數代表早已回本），歷史損益＝目前市值－歷史成本，歷史報酬率以所有買進成本計算。</p>`
     : '<div class="muted pad">目前沒有庫存</div>'}</section>`;
   bindSortBar('psort', HOLD_SORTS, sst, (next, act) => {
