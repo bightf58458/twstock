@@ -6,7 +6,7 @@ import { cls, esc, fmtNum, fmtPrice, md, ymd } from './format.js';
 import { bindSortBar, dragCell, enableReorder, groupOf, reorderSubset, sortBarHTML, sortCodes } from './sortlist.js';
 import { isUS, U } from './market.js';
 import { attachSuggest } from './suggest.js';
-import { DEFAULT_CFG, DEFAULT_CFG_US, setMoneyMode, activeList, autoDividends, autoSplits, calcFees, cashFlows, compute, divFee, history, holdings, newId, qtyAt, settle, summary, totalReturn, twr, xirr } from './portfolio.js';
+import { DEFAULT_CFG, DEFAULT_CFG_US, setMoneyMode, activeList, autoDividends, autoSplits, autoCashInLieu, calcFees, cashFlows, compute, divFee, history, holdings, newId, qtyAt, settle, summary, totalReturn, twr, xirr } from './portfolio.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LWC = window.LightweightCharts;
@@ -85,8 +85,12 @@ function runAuto(stocks, conf) {
   const spData = Object.fromEntries(Object.entries(stocks).filter(([, s]) => s.splits?.length).map(([k, s]) => [k, s.splits]));
   const sp = autoSplits(c, spData, today());
   const cs = sp.length ? { ...c, ...Object.fromEntries(sp.map((r) => [r.id, r])) } : c;
+  // 合併後的零股：自動登記現金買回（設定可關閉，例如券商支援小數股時）
+  const priceOn = (code, d) => { const r = stocks[code]?._rows?.find((x) => x.date >= d); return r ? { date: r.date, close: r.close } : null; };
+  const cil = conf.autoCil === false ? [] : autoCashInLieu(cs, spData, priceOn, today());
+  const cs2 = cil.length ? { ...cs, ...Object.fromEntries(cil.map((r) => [r.id, r])) } : cs;
   const divData = Object.fromEntries(Object.entries(stocks).map(([k, s]) => [k, s.div || []]));
-  const out = [...sp, ...(conf.autoDiv === false ? [] : autoDividends(cs, divData, conf, today()))];
+  const out = [...sp, ...cil, ...(conf.autoDiv === false ? [] : autoDividends(cs2, divData, conf, today()))];
   if (!out.length) return 0;
   const now = Date.now();
   const next = { ...c };
@@ -666,7 +670,7 @@ function openSplit(rec, st) {
   const box = modal(`<div class="card-h"><h3>${esc(rec.name || rec.code)} <small class="muted">${esc(rec.code)}</small></h3><button class="x" data-close aria-label="關閉">✕</button></div>
     <div class="kv"><span>生效日 <b>${esc(ymd(rec.date))}</b></span><span>比例 <b>${+rec.sfrom} → ${+rec.sto}</b>（${rec.sto > rec.sfrom ? '股票分割' : '股票合併（反分割）'}）</span>
       ${info ? `<span>持股 <b>${qtyTxt(info.before)} → ${qtyTxt(info.after)}</b></span>` : ''}</div>
-    <p class="pf-autonote">這筆是依分割資料<b>自動登記</b>的：持股依比例調整，總成本不變，所以平均成本會跟著變。合併後若有不足一股的零股，券商通常會以現金買回，請另外登記一筆賣出。</p>
+    <p class="pf-autonote">這筆是依分割資料<b>自動登記</b>的：持股依比例調整，總成本不變，所以平均成本會跟著變。分割或合併後不足一股的零股，會自動登記一筆「現金買回」的賣出（以生效日收盤價估算，可點進去改成券商實際退款；設定裡可關閉）。</p>
     <div class="modal-act"><button class="btn ghost danger" id="sp-del">刪除</button><button class="btn" data-close>關閉</button></div>`);
   $('#sp-del', box).addEventListener('click', () => {
     if (!confirm('確定刪除這筆分割紀錄？刪除後不會再自動加回，持股會以未分割的股數計算。')) return;
@@ -883,13 +887,14 @@ function openCfgUS() {
       <small class="muted pf-hint">例如複委託 0.1% 填 0.1；美國券商零手續費填 0。</small>
       <label>股利預扣稅率（%）<input type="number" id="c-dtax" min="0" max="100" step="1" value="${c.divTax ?? 30}"><small class="muted">台灣居民的美股現金股利一般預扣 30%。</small></label>
       <label class="chk"><input type="checkbox" id="c-auto" ${c.autoDiv !== false ? 'checked' : ''}> 依配息資料自動登記股利（並扣除預扣稅）</label>
+      <label class="chk"><input type="checkbox" id="c-cil" ${c.autoCil !== false ? 'checked' : ''}> 股票分割或合併後不足一股的零股，自動登記為現金買回（券商支援小數股的話請關閉）</label>
       <label class="chk"><input type="checkbox" id="c-net" ${c.netUnreal ? 'checked' : ''}> 未實現損益扣除預估的賣出手續費</label>
-      <p class="muted pad-s">美股帳本以美元計，和台股帳本分開。預設零手續費；手續費設定只影響之後新增的紀錄，以及未實現損益的試算。股票分割／合併會自動調整持股股數。</p>
+      <p class="muted pad-s">美股帳本以美元計，和台股帳本分開。預設零手續費；手續費設定只影響之後新增的紀錄，以及未實現損益的試算。股票分割／合併會自動調整持股股數；分割或合併後的零股預設自動以現金買回登記。</p>
       <div class="modal-act"><button type="button" class="btn" data-close>取消</button><button class="btn primary">儲存</button></div></form>`);
   $('#cfg-form', box).addEventListener('submit', (e) => {
     e.preventDefault();
     ctx.store.set('pfCfg', { us: true, feeRate: Math.max(0, +$('#c-rate', box).value || 0), minFee: Math.max(0, +$('#c-min', box).value || 0),
-      divTax: Math.min(100, Math.max(0, +$('#c-dtax', box).value || 0)), netUnreal: $('#c-net', box).checked, autoDiv: $('#c-auto', box).checked });
+      divTax: Math.min(100, Math.max(0, +$('#c-dtax', box).value || 0)), netUnreal: $('#c-net', box).checked, autoDiv: $('#c-auto', box).checked, autoCil: $('#c-cil', box).checked });
     box.remove();
     ctx.rerender();
   });
