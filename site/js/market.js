@@ -10,7 +10,7 @@ export const MKT = raw.get('mkt', 'tw') === 'us' ? 'us' : 'tw';
 export const isUS = MKT === 'us';
 
 // 依市場分開儲存的項目
-export const PER_MARKET = new Set(['watch', 'watchGroups', 'watchSort', 'pfTx', 'pfCfg', 'pfSort', 'pfOrder', 'pfGroups', 'pfBench',
+export const PER_MARKET = new Set(['watch', 'watchGroups', 'watchSort', 'pfTx', 'pfCfg', 'pfSort', 'pfClSort', 'pfOrder', 'pfGroups', 'pfBench',
   'scSel', 'scMode', 'idxPane', 'ixMaOn', 'alertSeen']);
 export const mkKey = (k) => (isUS && PER_MARKET.has(k) ? `${k}@us` : k);
 

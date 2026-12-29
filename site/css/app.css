@@ -754,3 +754,34 @@ button.card.idx.pick.sel { border-color: var(--accent); box-shadow: 0 0 0 1px va
 .pf-qty { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .pf-qty > label { flex: 1 1 200px; }
 .pf-qty > .seg, .pf-qty > .btn { align-self: flex-end; height: 42px; min-height: 42px; }
+
+/* 輸入框下方的股票建議（記帳表單、篩選欄） */
+.suggest.sug-inline { z-index: 60; top: auto; max-height: 280px; }
+.sug-inline .sug { padding: 9px 12px; font-size: 14px; }
+.sug-inline .sug small { margin-left: auto; white-space: nowrap; }
+/* 資產表格的股票名稱：太長時截斷，手機上才看得到後面的欄位 */
+.pf-tbl .wname .nm { display: block; max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .pf-tbl .wname .nm { max-width: 6.5em; } }
+.pf-alloc-pie span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 損益日曆 */
+.cal-nav { gap: 6px; align-items: center; }
+.cal-nav b { min-width: 7.5em; text-align: center; font-size: 15px; }
+.cal-nav .btn { padding: 4px 12px; font-size: 18px; line-height: 1; }
+.cal-nav .btn:disabled { opacity: .3; cursor: default; }
+.cal-sum { margin-bottom: 10px; }
+.cal-grid { display: grid; grid-template-columns: repeat(5, 1fr) 1.15fr; gap: 4px; }
+.cal-h { text-align: center; font-size: 12px; color: var(--muted); padding: 4px 0; }
+.cal-d { min-height: 58px; border-radius: 8px; background: var(--panel2); padding: 5px 7px; display: flex; flex-direction: column; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.cal-d small { color: var(--muted); font-size: 11px; }
+.cal-d b { font-size: 13px; text-align: right; white-space: nowrap; }
+.cal-d.out { background: transparent; }
+.cal-d.none { opacity: .5; }
+.cal-d.today { outline: 1.5px solid var(--accent); }
+.cal-d.cal-wk { background: transparent; border-left: 1px dashed var(--border); border-radius: 0; justify-content: center; }
+.cal-h.cal-wk { color: var(--accent); }
+@media (max-width: 640px) { .cal-d { min-height: 46px; padding: 4px 5px; } .cal-d b { font-size: 11.5px; } .cal-grid { gap: 3px; } }
+.cal-sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.cal-sum .stat b { display: block; font-size: 18px; margin: 2px 0; }
+.cal-sum .stat small { display: block; }
+@media (max-width: 640px) { .cal-sum { gap: 6px; } .cal-sum .stat { padding: 8px; } .cal-sum .stat b { font-size: 14px; } .cal-sum .stat small { font-size: 10.5px; } }
