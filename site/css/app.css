@@ -785,3 +785,6 @@ button.card.idx.pick.sel { border-color: var(--accent); box-shadow: 0 0 0 1px va
 .cal-sum .stat b { display: block; font-size: 18px; margin: 2px 0; }
 .cal-sum .stat small { display: block; }
 @media (max-width: 640px) { .cal-sum { gap: 6px; } .cal-sum .stat { padding: 8px; } .cal-sum .stat b { font-size: 14px; } .cal-sum .stat small { font-size: 10.5px; } }
+.pf-cyc td, .pf-cyc th { white-space: nowrap; }
+.pf-cyc-wrap { overflow-x: auto; margin-bottom: 6px; } .pf-cyc thead th { position: static; }
+.pf-cyc-wrap { flex-shrink: 0; }

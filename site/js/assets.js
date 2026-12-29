@@ -22,6 +22,7 @@ const sPct = (v) => { const r = Math.round((v || 0) * 100) / 100 || 0; return `<
 // 股數：美股最多到小數第 5 位（去掉多餘的 0），台股為整數
 const qtyNum = (q) => (q == null ? '-' : isUS ? (Math.round(q * 1e5) / 1e5 || 0).toLocaleString('zh-TW', { maximumFractionDigits: 5 }) : money(q));
 const qtyTxt = (q) => `${qtyNum(q)} 股`;
+const q6v = (x) => Math.round(x * 1e6) / 1e6;
 // 股票名稱簡寫：美股去掉 Inc.、Corporation、Class A Common Stock 這類字尾；表格裡過長時再以「…」截斷（滑鼠停留看全名）
 const SUFFIX = /[\s,]+(Inc\.?|Incorporated|Corp\.?|Corporation|Co\.?|Company|Ltd\.?|Limited|plc|N\.?V\.?|S\.?A\.?|AG|SE|Holdings?|Group|L\.?P\.?|LLC)(?=[\s,.]|$)/gi;
 const shortName = (n) => {
@@ -442,7 +443,7 @@ const histCells = (r) => `<td class="hist"><b>${r.histAvg == null ? '' : fmtNum(
       <td class="hist"><b class="${cls(Math.round(r.histPnl))}">${r.histPnl > 0 ? '+' : ''}${money(r.histPnl)}</b><small>${sPct(r.histPct)}</small></td>`;
 const sumHist = (rs) => { const hc = rs.reduce((t, r) => t + r.histCost, 0), hp = rs.reduce((t, r) => t + r.histPnl, 0), ab = rs.reduce((t, r) => t + r.allBuy, 0); return { histAvg: null, histCost: hc, histPnl: hp, histPct: ab ? (hp / ab) * 100 : 0 }; };
 
-const CL_SORTS = [['end', '賣出日期', -1], ['total', '總損益', -1], ['pct', '報酬率', -1], ['realized', '價差損益', -1], ['cost', '成本', -1],
+const CL_SORTS = [['end', '最近賣出日', -1], ['total', '總損益', -1], ['pct', '報酬率', -1], ['realized', '價差損益', -1], ['cost', '成本', -1],
   ['proceeds', '賣出所得', -1], ['days', '持有天數', -1], ['status', '持有中優先', -1], ['code', '股票代號', 1]];
 const HOLD_SORTS = [['mv', '市值', -1], ['manual', '自訂順序'], ['group', '族群'], ['pnl', '損益', -1], ['pct', '報酬率', -1], ['histPnl', '歷史損益', -1], ['histPct', '歷史報酬率', -1], ['today', '今日損益', -1], ['chgp', '今日漲跌幅', -1], ['qty', '股數', -1], ['code', '股票代號', 1]];
 let holdEditing = false;
@@ -524,45 +525,68 @@ function renderClosed(body, st) {
   const years = [...new Set(C.map((x) => x.end.slice(0, 4)))].sort().reverse();
   let y = 'all';
   body.innerHTML = `<section class="card"><div class="card-h"><h3>已實現損益</h3><div class="seg" id="pf-cy">${[['all', '全部'], ...years.map((x) => [x, x])].map(([k, v]) => `<button data-k="${k}" class="${k === y ? 'on' : ''}">${v}</button>`).join('')}</div></div>
-    <p class="muted pad-s">每一列是一檔股票的一輪交易：<b>已出清</b>是從第一次買進到全部賣出；<b>持有中</b>是還沒賣完、但已經賣出一部分，只計算賣出的部分。出清後再買會另起一輪。依最後一次賣出的日期歸年度。點一下看這一輪的所有紀錄。</p>
+    <p class="muted pad-s">同一檔股票合併成一列，點一下看每一輪的損益與所有紀錄。一輪＝從第一次買進到全部賣出（<b>已出清</b>）；還沒賣完、但已經賣出一部分的是<b>持有中</b>，只計算賣出的部分。依每一輪最後一次賣出的日期歸年度。</p>
     <div id="pf-cl"></div></section>`;
   let sst = ctx.store.get('pfClSort', { k: 'end', dir: -1 });
   const keyOf = (x, k) => (k === 'status' ? (x.open ? 1 : 0) : k === 'code' ? x.code : x[k] ?? 0);
+  // 同一檔股票的各輪合併成一列
+  const groupOf = (xs) => {
+    const m = new Map();
+    for (const x of xs) {
+      const g = m.get(x.code) || { code: x.code, name: x.name, cyc: [], start: x.start, end: x.end, sellQty: 0, cost: 0, fees: 0, proceeds: 0, sellAmt: 0, realized: 0, div: 0, total: 0, days: 0, open: false };
+      g.cyc.push(x);
+      if (x.start < g.start) g.start = x.start;
+      if (x.end > g.end) { g.end = x.end; g.name = x.name || g.name; }
+      g.sellQty = q6v(g.sellQty + x.sellQty); g.cost += x.cost; g.fees += x.fees; g.proceeds += x.proceeds; g.sellAmt += x.sellAvg * x.sellQty;
+      g.realized += x.realized; g.div += x.div; g.total += x.total; g.days += x.days; g.open ||= !!x.open;
+      m.set(x.code, g);
+    }
+    return [...m.values()].map((g) => Object.assign(g, { pct: g.cost ? (g.total / g.cost) * 100 : 0, sellAvg: g.sellQty ? g.sellAmt / g.sellQty : 0, avgCost: g.sellQty ? g.cost / g.sellQty : 0,
+      cyc: g.cyc.sort((a, b) => (a.end < b.end ? 1 : -1)) }));
+  };
+  let G = [];
   const draw = () => {
-    const X = C.filter((x) => y === 'all' || x.end.startsWith(y))
-      .sort((a, b) => { const va = keyOf(a, sst.k), vb = keyOf(b, sst.k); return (va > vb ? 1 : va < vb ? -1 : 0) * sst.dir || (a.end < b.end ? 1 : -1); });
-    const tot = X.reduce((t, x) => t + x.total, 0), cost = X.reduce((t, x) => t + x.cost, 0), win = X.filter((x) => x.total > 0).length;
+    const X = C.filter((x) => y === 'all' || x.end.startsWith(y));
+    G = groupOf(X).sort((a, b) => { const va = keyOf(a, sst.k), vb = keyOf(b, sst.k); return (va > vb ? 1 : va < vb ? -1 : 0) * sst.dir || (a.end < b.end ? 1 : -1); });
+    const tot = G.reduce((t, x) => t + x.total, 0), cost = G.reduce((t, x) => t + x.cost, 0), win = G.filter((x) => x.total > 0).length;
     const avgDays = X.length ? X.reduce((t, x) => t + x.days, 0) / X.length : 0;
     $('#pf-cl').innerHTML = `<div class="stats pf-stats">
         <div class="stat"><small>總損益（含股利）</small><b class="${cls(tot)}">${tot > 0 ? '+' : ''}${money(tot)}</b>${sPct(cost ? (tot / cost) * 100 : 0)}</div>
-        <div class="stat"><small>筆數</small><b>${X.length}</b><small class="muted">出清 ${X.filter((x) => !x.open).length}・持有中 ${X.filter((x) => x.open).length}・勝率 ${X.length ? Math.round((win / X.length) * 100) : 0}%</small></div>
+        <div class="stat"><small>股票檔數</small><b>${G.length}</b><small class="muted">共 ${X.length} 輪・賺錢 ${win} 檔・勝率 ${G.length ? Math.round((win / G.length) * 100) : 0}%</small></div>
         <div class="stat"><small>已賣出部分的成本</small><b>${money(cost)}</b></div>
-        <div class="stat"><small>平均持有</small><b>${Math.round(avgDays)} 天</b></div></div>
+        <div class="stat"><small>平均每輪持有</small><b>${Math.round(avgDays)} 天</b></div></div>
       ${sortBarHTML('clsort', CL_SORTS, sst, false)}
-      <div class="scroll"><table class="tbl pf-tbl pf-ctbl"><thead><tr><th>股票</th><th>持有期間<small>天數</small></th><th>股數<small>平均成本</small></th><th>成本<small>手續費</small></th><th>賣出均價<small>賣出所得</small></th><th>價差損益<small>股利</small></th><th>總損益<small>報酬率</small></th></tr></thead><tbody>
-      ${X.map((x, i) => `<tr data-i="${C.indexOf(x)}"><td class="wname">${nameCell(x.name)}<small class="muted">${esc(x.code)} <span class="kind ${x.open ? 'k-conf' : 'k-ex'}">${x.open ? '持有中' : '已出清'}</span></small></td>
-        <td><b>${esc(x.start.slice(2).replace(/-/g, '/'))}～${esc(x.end.slice(5).replace('-', '/'))}</b><small class="muted">${x.days} 天</small></td>
-        <td><b>${x.open ? `賣 ${qtyNum(x.sellQty)}` : qtyNum(x.buyQty + x.stockQty)}</b><small class="muted">${x.open ? `剩 ${qtyNum(x.holdQty)} 股・` : ''}${fmtNum(x.avgCost, 2)}</small></td>
+      <div class="scroll"><table class="tbl pf-tbl pf-ctbl"><thead><tr><th>股票</th><th>期間<small>輪數</small></th><th>賣出股數<small>平均成本</small></th><th>成本<small>手續費</small></th><th>賣出均價<small>賣出所得</small></th><th>價差損益<small>股利</small></th><th>總損益<small>報酬率</small></th></tr></thead><tbody>
+      ${G.map((x, i) => `<tr data-g="${i}"><td class="wname">${nameCell(x.name)}<small class="muted">${esc(x.code)}${x.open ? ' <span class="kind k-conf">持有中</span>' : ''}</small></td>
+        <td><b>${esc(x.start.slice(2).replace(/-/g, '/'))}～${esc(x.end.slice(5).replace('-', '/'))}</b><small class="muted">${x.cyc.length} 輪</small></td>
+        <td><b>${qtyNum(x.sellQty)}</b><small class="muted">${fmtNum(x.avgCost, 2)}</small></td>
         <td><b>${money(x.cost)}</b><small class="muted">${money(x.fees)}</small></td>
         <td><b>${fmtNum(x.sellAvg, 2)}</b><small class="muted">${money(x.proceeds)}</small></td>
         <td><b class="${cls(x.realized)}">${x.realized > 0 ? '+' : ''}${money(x.realized)}</b><small class="muted">${x.div ? '股利 ' + money(x.div) : '—'}</small></td>
         <td><b class="${cls(x.total)}">${x.total > 0 ? '+' : ''}${money(x.total)}</b><small>${sPct(x.pct)}</small></td></tr>`).join('')}</tbody></table></div>
-      <p class="muted pad-s">已出清：成本含買進手續費，平均成本＝取得成本 ÷ 取得股數（配股以 0 成本計入），總損益＝價差損益＋這一輪領到的股利。持有中：成本＝賣出股數 × 賣出當時的平均成本，手續費欄是賣出手續費與稅，股利等出清時再計入。賣出所得都已扣賣出手續費與證交稅。</p>`;
+      <p class="muted pad-s">已出清的一輪：成本含買進手續費（配股以 0 成本計入），總損益＝價差損益＋這一輪領到的股利。持有中：成本＝賣出股數 × 賣出當時的平均成本，手續費是賣出手續費與稅，股利等出清時再計入。合併列的平均成本＝成本合計 ÷ 賣出股數合計；賣出所得都已扣賣出手續費與證交稅。</p>`;
   };
   const bind = () => bindSortBar('clsort', CL_SORTS, sst, (next) => { sst = next; ctx.store.set('pfClSort', next); draw(); bind(); });
   draw();
   bind();
   $('#pf-cy').addEventListener('click', (e) => { const b = e.target.closest('button[data-k]'); if (!b) return; $('#pf-cy .on').classList.remove('on'); b.classList.add('on'); y = b.dataset.k; draw(); bind(); });
+  // 點一列：列出這檔股票的每一輪，以及所有相關紀錄
   $('#pf-cl').addEventListener('click', (e) => {
-    const tr = e.target.closest('tr[data-i]'); if (!tr) return;
-    const x = C[+tr.dataset.i];
+    const tr = e.target.closest('tr[data-g]'); if (!tr) return;
+    const g = G[+tr.dataset.g];
     const all = coll();
-    const recs = x.ids.map((id) => all[id]).filter((t) => t && !t.del).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const ids = new Set(g.cyc.flatMap((x) => x.ids));
+    const recs = [...ids].map((id) => all[id]).filter((t) => t && !t.del).sort((a, b) => (a.date < b.date ? 1 : -1));
     const pnlOf = new Map(st.res.realized.map((r) => [r.id, r]));
-    const box = modal(`<div class="card-h"><h3>${esc(x.name)} <small class="muted">${esc(x.code)}・${esc(x.start)}～${esc(x.end)}</small></h3><button class="x" data-close aria-label="關閉">✕</button></div>
-      <div class="kv"><span>取得成本 <b>${money(x.cost)}</b></span><span>賣出所得 <b>${money(x.proceeds)}</b></span><span>股利 <b>${money(x.div)}</b></span><span>總損益 ${sMoney(x.total)}（${sPct(x.pct)}）</span></div>
-      <h4>這一輪的紀錄</h4><div class="pf-log">${recs.map((t) => logRow(t, pnlOf)).join('')}</div>
-      <div class="modal-act"><a class="btn" href="#/stock/${esc(x.code)}">看個股</a><button class="btn" data-close>關閉</button></div>`);
+    const box = modal(`<div class="card-h"><h3>${esc(g.name)} <small class="muted">${esc(g.code)}・共 ${g.cyc.length} 輪</small></h3><button class="x" data-close aria-label="關閉">✕</button></div>
+      <div class="kv"><span>成本 <b>${money(g.cost)}</b></span><span>賣出所得 <b>${money(g.proceeds)}</b></span><span>股利 <b>${money(g.div)}</b></span><span>總損益 ${sMoney(g.total)}（${sPct(g.pct)}）</span></div>
+      <h4>每一輪</h4>
+      <div class="pf-cyc-wrap"><table class="tbl pf-tbl pf-cyc"><thead><tr><th>期間</th><th>狀態</th><th>賣出股數</th><th>成本</th><th>賣出所得</th><th>總損益<small>報酬率</small></th></tr></thead><tbody>
+        ${g.cyc.map((x) => `<tr><td><b>${esc(x.start.slice(2).replace(/-/g, '/'))}～${esc(x.end.slice(2).replace(/-/g, '/'))}</b><small class="muted">${x.days} 天</small></td>
+          <td><span class="kind ${x.open ? 'k-conf' : 'k-ex'}">${x.open ? `持有中・剩 ${qtyNum(x.holdQty)} 股` : '已出清'}</span></td><td>${qtyNum(x.sellQty)}</td><td>${money(x.cost)}</td><td>${money(x.proceeds)}</td>
+          <td><b class="${cls(x.total)}">${x.total > 0 ? '+' : ''}${money(x.total)}</b><small>${sPct(x.pct)}</small></td></tr>`).join('')}</tbody></table></div>
+      <h4>所有紀錄</h4><div class="pf-log">${recs.map((t) => logRow(t, pnlOf)).join('')}</div>
+      <div class="modal-act"><a class="btn" href="#/stock/${esc(g.code)}">看個股</a><button class="btn" data-close>關閉</button></div>`);
     box.querySelector('.pf-log').addEventListener('click', (ev) => { const r = ev.target.closest('[data-id]'); if (r) { box.remove(); openForm(coll()[r.dataset.id], st); } });
   });
 }
