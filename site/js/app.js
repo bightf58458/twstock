@@ -14,7 +14,7 @@ import { DEFAULT_CFG, activeList, compute, holdings } from './portfolio.js';
 const $ = (s, el = document) => el.querySelector(s);
 let view = $('#view');
 // 網站版本（每次改版時更新）
-export const APP_VERSION = '1.3.2';
+export const APP_VERSION = '1.3.3';
 let cleanup = [];
 const LWC = window.LightweightCharts;
 
@@ -31,7 +31,12 @@ const inWatch = (c) => watch.includes(c);
 function toggleWatch(c) { watch = inWatch(c) ? watch.filter((x) => x !== c) : [...watch, c]; store.set('watch', watch); renderSide(); }
 
 // ---------------- 工具 ----------------
-const go = (h) => (location.hash = h);
+// 在個股頁之間切換（換分頁或換另一檔）不留瀏覽紀錄：「返回」直接回到最早點進個股之前的頁面
+let replacing = false;
+const go = (h) => {
+  if (/^#\/stock\//.test(location.hash) && /^#\/stock\//.test(h) && h !== location.hash) { replacing = true; location.replace(h); }
+  else location.hash = h;
+};
 const errorBox = (e) => `<div class="card error">讀取失敗：${esc(e.message || e)}</div>`;
 const mkTag = (m) => (m === 'us' ? '<span class="tag us">美股</span>' : m === 'tpex' ? '<span class="tag otc">上櫃</span>' : '<span class="tag">上市</span>');
 const pctTxt = (v) => (v == null ? '-' : fmtSigned(v, (x) => x.toFixed(2)) + '%');
@@ -78,7 +83,14 @@ async function renderSide() {
   const el = $('#side-watch');
   const { data } = await quotes().catch(() => ({ data: {} }));
   const cur = location.hash.split('/')[2];
-  el.innerHTML = watch.length ? watch.map((c) => {
+  // 和自選頁用同一個排序方式
+  const sst = store.get('watchSort', { k: 'manual', dir: 1 });
+  let sig = {}, ev = null;
+  if (sst.k === 'sig') { const ss = await Promise.all(watch.map((c) => loadStock(c).catch(() => null))); watch.forEach((c, i) => { if (ss[i]) sig[c] = watchSignals(ss[i]); }); }
+  if (sst.k === 'ev') ev = await load('events.json').catch(() => null);
+  const get = (c, k) => { const d = data[c]; if (k === 'group') return groupOf(d); if (k === 'code') return c; if (k === 'sig') return Object.keys(sig[c] || {}).length; if (k === 'ev') return upcoming(ev, c)?.[0] ?? null; if (!d) return null; return { pct: d[5], chg: d[4], close: d[3], amt: d[7] }[k]; };
+  const codes = sortCodes(watch, sst, get, watch, store.get('watchGroups', []));
+  el.innerHTML = watch.length ? codes.map((c) => {
     const d = data[c] || [];
     return `<a class="wrow ${c === cur ? 'active' : ''}" href="#/stock/${c}"><div><b>${esc(d[0] || c)}</b><small>${c}</small></div>
       <div class="r"><b class="${cls(d[4])}">${fmtPrice(d[3])}</b><small class="${cls(d[4])}">${pctTxt(d[5])}</small></div></a>`;
@@ -1102,13 +1114,13 @@ async function renderWatch() {
     : '<div class="muted pad">尚無自選股。搜尋股票後點 ☆ 加入。</div>'}
     <details class="mt"><summary>警示訊號說明</summary>${Object.entries(FILTER_DESC).map(([k, v]) => `<p class="muted pad-s"><span class="sig">${esc(label(k))}</span> ${esc(v)}</p>`).join('')}</details></section>`;
   bindSortBar('wsort', WATCH_SORTS, sst, (next, act) => {
-    if (act === 'toggle') watchEditing = !watchEditing; else { store.set('watchSort', next); watchEditing = false; }
+    if (act === 'toggle') watchEditing = !watchEditing; else { store.set('watchSort', next); watchEditing = false; renderSide(); }
     route();
   });
   const tb = $('.wtbl tbody');
   if (tb && editing) enableReorder(tb, {
     onRows: (cs) => { watch = reorderSubset(watch, cs); store.set('watch', watch); renderSide(); },
-    onGroups: (gs) => store.set('watchGroups', gs),
+    onGroups: (gs) => { store.set('watchGroups', gs); renderSide(); },
   });
   view.addEventListener('click', (e) => {
     const rm = e.target.closest('[data-rm]');
@@ -1289,15 +1301,15 @@ function renderSettings() {
 
 // ---------------- 路由 ----------------
 // 上一頁：在站內有瀏覽紀錄就回上一頁並還原捲動位置，否則回大盤
-let navDepth = 0, restoreNext = false, lastHash = location.hash, replacing = false;
+let navDepth = 0, restoreNext = false, lastHash = location.hash;
 const scrollPos = {};
-// 同一檔個股切換分頁（技術分析、籌碼…）不另外留瀏覽紀錄：「返回」直接離開個股，回到點進來之前的頁面
+// 在個股頁裡點到任何個股連結（換分頁、側欄自選、族群成分股…）都不另外留瀏覽紀錄：「返回」直接離開個股
 const stockOf = (h) => (h.match(/^#\/stock\/([^/]+)/) || [])[1]?.toUpperCase();
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="#/stock/"]');
   if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
   const h = a.getAttribute('href');
-  if (!stockOf(location.hash) || stockOf(h) !== stockOf(location.hash) || h === location.hash) return;
+  if (!stockOf(location.hash) || h === location.hash) return;
   e.preventDefault();
   replacing = true;
   location.replace(h);
