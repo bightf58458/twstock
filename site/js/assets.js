@@ -556,15 +556,16 @@ function renderClosed(body, st) {
         <div class="stat"><small>已賣出部分的成本</small><b>${money(cost)}</b></div>
         <div class="stat"><small>平均每輪持有</small><b>${Math.round(avgDays)} 天</b></div></div>
       ${sortBarHTML('clsort', CL_SORTS, sst, false)}
-      <div class="scroll"><table class="tbl pf-tbl pf-ctbl"><thead><tr><th>股票</th><th>期間<small>輪數</small></th><th>賣出股數<small>平均成本</small></th><th>成本<small>手續費</small></th><th>賣出均價<small>賣出所得</small></th><th>價差損益<small>股利</small></th><th>總損益<small>報酬率</small></th></tr></thead><tbody>
+      <div class="scroll"><table class="tbl pf-tbl pf-ctbl"><thead><tr><th>股票</th><th>期間<small>輪數</small></th><th>賣出股數</th><th>買進均價<small>成本</small></th><th>賣出均價<small>賣出所得</small></th><th>現價<small>較賣出均價</small></th><th>價差損益<small>股利</small></th><th>總損益<small>報酬率</small></th></tr></thead><tbody>
       ${G.map((x, i) => `<tr data-g="${i}"><td class="wname">${nameCell(x.name)}<small class="muted">${esc(x.code)}${x.open ? ' <span class="kind k-conf">持有中</span>' : ''}</small></td>
         <td><b>${esc(x.start.slice(2).replace(/-/g, '/'))}～${esc(x.end.slice(5).replace('-', '/'))}</b><small class="muted">${x.cyc.length} 輪</small></td>
-        <td><b>${qtyNum(x.sellQty)}</b><small class="muted">${fmtNum(x.avgCost, 2)}</small></td>
-        <td><b>${money(x.cost)}</b><small class="muted">${money(x.fees)}</small></td>
+        <td><b>${qtyNum(x.sellQty)}</b></td>
+        <td><b>${fmtNum(x.avgCost, 2)}</b><small class="muted">${money(x.cost)}</small></td>
         <td><b>${fmtNum(x.sellAvg, 2)}</b><small class="muted">${money(x.proceeds)}</small></td>
+        ${(() => { const c = st.q?.[x.code]?.[3]; return c ? `<td><b class="${cls(st.q[x.code][4])}">${fmtPrice(c)}</b><small>${x.sellAvg ? sPct((c / x.sellAvg - 1) * 100) : ''}</small></td>` : '<td><span class="muted" title="資料裡找不到這個代號的收盤價">暫無報價</span></td>'; })()}
         <td><b class="${cls(x.realized)}">${x.realized > 0 ? '+' : ''}${money(x.realized)}</b><small class="muted">${x.div ? '股利 ' + money(x.div) : '—'}</small></td>
         <td><b class="${cls(x.total)}">${x.total > 0 ? '+' : ''}${money(x.total)}</b><small>${sPct(x.pct)}</small></td></tr>`).join('')}</tbody></table></div>
-      <p class="muted pad-s">已出清的一輪：成本含買進手續費（配股以 0 成本計入），總損益＝價差損益＋這一輪領到的股利。持有中：成本＝賣出股數 × 賣出當時的平均成本，手續費是賣出手續費與稅，股利等出清時再計入。合併列的平均成本＝成本合計 ÷ 賣出股數合計；賣出所得都已扣賣出手續費與證交稅。</p>`;
+      <p class="muted pad-s">已出清的一輪：成本含買進手續費（配股以 0 成本計入），總損益＝價差損益＋這一輪領到的股利。持有中：成本＝賣出股數 × 賣出當時的平均成本，手續費是賣出手續費與稅，股利等出清時再計入。合併列的買進均價＝成本合計 ÷ 賣出股數合計；賣出所得都已扣賣出手續費與證交稅。現價是最新收盤價（顏色依當日漲跌），下方百分比是現價比賣出均價高或低多少，可以看出賣出後股價的走勢。</p>`;
   };
   const bind = () => bindSortBar('clsort', CL_SORTS, sst, (next) => { sst = next; ctx.store.set('pfClSort', next); draw(); bind(); });
   draw();
