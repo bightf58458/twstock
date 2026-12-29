@@ -2,7 +2,7 @@
 // 改版時請把 VERSION 改成和 js/app.js 的 APP_VERSION 一樣，舊快取會自動清掉。
 // 版本號不變、只做小修改時，改 BUILD（例如日期）即可讓已安裝的 App 收到更新。
 const VERSION = '1.3.2';
-const BUILD = '20261229f';
+const BUILD = '20261229g';
 const CACHE = `twstock-${VERSION}-${BUILD}`;
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'logo.svg',

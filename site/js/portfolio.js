@@ -358,7 +358,6 @@ export function autoSplits(coll, splitData, today) {
   return out;
 }
 // 股票分割或合併後不足一股的零股（例如 5 股遇 3 股分割成 2 股 → 7.5 股；25 股遇 10 併 1 → 2.5 股）：自動登記為「以現金買回」的賣出
-// 分割前本來就持有小數股的（券商支援小數股）不處理
 // 價格用生效日（或之後第一個交易日）的收盤價估算；使用者可改成券商實際退款金額，改過或刪除的不再覆蓋
 // priceOn(code, date) → { date, close } 或 null
 export function autoCashInLieu(coll, splitData, priceOn, today) {
@@ -372,9 +371,8 @@ export function autoCashInLieu(coll, splitData, priceOn, today) {
       if (!sp || sp.del) continue; // 沒有登記這次合併（沒持股或使用者刪了）
       const list = activeList(Object.fromEntries(Object.values(coll).filter((t) => t.date <= d).map((t) => [t.id, t])));
       const qty = compute(list).pos[code]?.qty || 0;
-      const before = q6(qty * sf / st);
       const frac = q6(qty - Math.floor(qty + 1e-9));
-      if (frac <= 0 || before !== Math.round(before)) continue; // 沒有零股，或分割前就是小數股
+      if (frac <= 0) continue; // 剛好是整數股，沒有零股
       const px = priceOn(code, d);
       if (!px?.close) continue; // 還沒有生效日的收盤價：下次再試
       out.push({ id, type: 'sell', auto: 1, date: d, code, name: sp.name || code, qty: frac, price: px.close, fee: 0, tax: 0,
