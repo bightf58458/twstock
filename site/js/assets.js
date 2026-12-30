@@ -6,7 +6,7 @@ import { cls, esc, fmtNum, fmtPrice, md, ymd } from './format.js';
 import { bindSortBar, dragCell, enableReorder, groupOf, reorderSubset, sortBarHTML, sortCodes } from './sortlist.js';
 import { isUS, U } from './market.js';
 import { attachSuggest } from './suggest.js';
-import { DEFAULT_CFG, DEFAULT_CFG_US, setMoneyMode, activeList, autoDividends, autoSplits, autoCashInLieu, calcFees, cashFlows, compute, divFee, history, holdings, newId, qtyAt, settle, summary, totalReturn, xirr } from './portfolio.js';
+import { DEFAULT_CFG, DEFAULT_CFG_US, setMoneyMode, activeList, autoDividends, autoSplits, autoCashInLieu, calcFees, cashFlows, compute, divFee, history, holdings, newId, qtyAt, settle, summary, totalReturn, twr, xirr } from './portfolio.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const LWC = window.LightweightCharts;
@@ -111,6 +111,7 @@ export async function renderAssets(c, tab = 'overview') {
   const added = runAuto(stocks, conf);
   if (added) lastAuto = added;
   const list = activeList(coll());
+  splitRecs = list.filter((t) => t.type === 'split');
   const res = compute(list);
   const price = (code) => (q[code] ? { close: q[code][3], chg: q[code][4] } : null);
   const rows = holdings(res, price, conf);
@@ -321,6 +322,7 @@ async function drawTrend(st) {
   if (!el.isConnected) return;
   el.innerHTML = '';
   if (h.length < 2) { el.innerHTML = '<div class="muted pad">交易日數還不夠，下一個交易日起會開始畫出走勢</div>'; return; }
+  const tw = twr(h);
   // 比較標的：加權指數（價格指數）、ETF（含息）
   const benchData = {};
   const loadBench = async (k) => {
@@ -346,6 +348,7 @@ async function drawTrend(st) {
     const t = h.at(-1).d;
     const lo = { '1M': addDays(t, -31), '3M': addDays(t, -92), '6M': addDays(t, -183), '1Y': addDays(t, -366), YTD: `${t.slice(0, 4)}-01-01` }[rng] || '';
     const H = h.filter((x) => x.d >= lo);
+    const T = tw.filter((x) => x.d >= lo);
     if (H.length < 2) { leg.textContent = '這段期間的資料不足'; return; }
     clear();
     $('#pf-bench').hidden = mode !== 'ret';
@@ -359,9 +362,8 @@ async function drawTrend(st) {
       showAt = (d) => { const p = by.get(d) || H.at(-1); leg.innerHTML = `<span>${ymd(p.d)}</span><span>${label[0]} <b>${money(p.v)}</b></span><span>${label[1]} <b>${money(p.base)}</b></span><span>損益 ${sMoney(p.v - p.base)}</span>`; };
       $('#pf-note').textContent = `${st.S.hasCash ? '金色為總資產（交割戶現金＋股票市值），灰色虛線為投入本金。' : '金色為股票市值，灰色虛線為持股成本。登記入金後會改為顯示總資產與投入本金。'}以每日收盤價計算。`;
     } else {
-      // 本金報酬率＝(資產 − 投入本金) ÷ 投入本金：反映你實際投入的錢賺賠多少
-      const pr = (x) => (x.base > 0 ? ((x.v - x.base) / x.base) * 100 : null);
-      const mine = H.filter((x) => pr(x) != null).map((x) => ({ time: x.d, value: pr(x) }));
+      const i0 = T[0].idx;
+      const mine = T.map((x) => ({ time: x.d, value: (x.idx / i0 - 1) * 100 }));
       const vals = { mine: new Map(mine.map((x) => [x.time, x.value])) };
       const me = chart.addLineSeries({ color: '#f5a524', lineWidth: 3, priceFormat: fmtP });
       me.setData(mine);
@@ -371,17 +373,9 @@ async function drawTrend(st) {
       for (const [k, , c] of on) {
         const m = await loadBench(k);
         if (mode !== 'ret') return; // 載入期間已切換
-        // 比較標的：同樣的錢、在同一天投入（或取出）這個標的，換算成同樣的本金報酬率
-        let last = null, units = 0, waiting = 0, prevBase = 0;
-        const all = [];
-        for (const x of h) {
-          last = m.get(x.d) ?? last;
-          const dBase = (x.base || 0) - prevBase; prevBase = x.base || 0;
-          if (last == null) { waiting += dBase; continue; }
-          units += (dBase + waiting) / last; waiting = 0;
-          if (x.base > 0) all.push({ time: x.d, value: ((units * last - x.base) / x.base) * 100 });
-        }
-        const data = all.filter((x) => x.time >= lo);
+        let last = null, b0 = null;
+        const data = [];
+        for (const x of T) { last = m.get(x.d) ?? last; if (last == null) continue; b0 ??= last; data.push({ time: x.d, value: (last / b0 - 1) * 100 }); }
         if (!data.length) continue;
         const s = chart.addLineSeries({ color: c, lineWidth: 1.5, priceFormat: fmtP, priceLineVisible: false });
         s.setData(data);
@@ -393,7 +387,7 @@ async function drawTrend(st) {
         const f = (v) => (v == null ? '-' : `<span class="${cls(v)}">${v > 0 ? '+' : ''}${v.toFixed(2)}%</span>`);
         leg.innerHTML = `<span>${ymd(d)}</span><span><i class="dot" style="background:#f5a524"></i>我的 <b>${f(vals.mine.get(d))}</b></span>${on.map(([k, n, c]) => `<span><i class="dot" style="background:${c}"></i>${n} ${f(vals[k]?.get(d))}</span>`).join('')}`;
       };
-      $('#pf-note').textContent = `本金報酬率＝（${label[0]} − ${label[1]}）÷ ${label[1]}，也就是你實際投入的錢賺賠了幾 %。比較標的的算法是：同樣的錢在同一天投入（或取出）該標的，會有多少報酬。加權指數為價格指數（不含息），ETF 以含息報酬計算。`
+      $('#pf-note').textContent = '以時間加權報酬率計算（排除入金、加碼等資金進出的影響），可直接和大盤比較；起點為所選期間的第一天。加權指數為價格指數（不含息），ETF 以含息報酬計算。'
         + (isUS ? '' : on.some(([k]) => k === 'SOX') ? (vals.SOX ? '費城半導體以 SOXX 價格代表（美國收盤，依日期對齊）。' : '費城半導體需要先完成「設定 → 美股資料」才有資料。') : '');
     }
     chart.timeScale().fitContent();
@@ -604,12 +598,20 @@ function renderClosed(body, st) {
 }
 
 // ---------------- 損益明細（所有紀錄＋每筆賣出損益） ----------------
+// 分割／合併換算倍數：這筆紀錄之後所有分割的「分割後 ÷ 分割前」相乘
+let splitRecs = [];
+const splitFactor = (code, date) => splitRecs.reduce((m, x) => (x.code === code && x.date > date && x.sfrom && x.sto ? m * (x.sto / x.sfrom) : m), 1);
+
 function logRow(t, pnlOf) {
   const [tn0, tc] = TYPE[t.type];
   const tn = t.type === 'split' ? (t.sto < t.sfrom ? '合併' : '分割') : tn0;
   let main = '', amt = 0, extra = '';
   if (t.type === 'buy' || t.type === 'sell') {
-    main = `${qtyTxt(t.qty)} × ${fmtPrice(t.price)}${t.dt ? '（當沖）' : ''}・費 ${money(t.fee || 0)}${t.tax ? `・稅 ${money(t.tax)}` : ''}`;
+    // 之後有分割／合併：顯示換算到現在基準的股數與價格（點進去編輯時仍是原始成交的股數與價格）
+    const f = splitFactor(t.code, t.date);
+    const q = f === 1 ? t.qty : q6v(t.qty * f), px = f === 1 ? t.price : t.price / f;
+    main = `${qtyTxt(q)} × ${fmtPrice(+px.toFixed(isUS ? 4 : 2))}${t.dt ? '（當沖）' : ''}・費 ${money(t.fee || 0)}${t.tax ? `・稅 ${money(t.tax)}` : ''}`
+      + (f === 1 ? '' : `<span class="pf-orig" title="原始成交：${qtyNum(t.qty)} 股 × ${fmtPrice(t.price)}">${f > 1 ? '已依分割換算' : '已依合併換算'}（原 ${qtyNum(t.qty)} 股 × ${fmtPrice(t.price)}）</span>`);
     amt = settle(t);
     const r = pnlOf?.get(t.id);
     if (r) extra = `<small>損益 ${sMoney(r.pnl)}（${sPct(r.pct)}）</small>`;
