@@ -1,5 +1,5 @@
 // K 線圖：主圖（K 棒、均線、布林、成交量）＋ 任意數量副圖（技術指標或籌碼），時間軸與十字線同步。
-import { aggregate, bias, boll, dmi, ema, groupKey, kd, macd, obv, rsi, sma, wr } from './indicators.js';
+import { aggregate, atr, atrTrail, bias, boll, dmi, ema, groupKey, kd, macd, obv, rsi, sma, wr } from './indicators.js';
 import { DEFAULTS } from './params.js';
 import { esc, fmtNum, fmtVol, md, ymd } from './format.js';
 // 重大訊息標記：[縮寫, 顏色, 圖例 class, 名稱, 圖示, K 線上的文字]
@@ -111,6 +111,10 @@ export class KChart {
     const line = { lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
     this.maSeries = MA_COLORS.map((color) => this.main.addLineSeries({ ...line, color }));
     this.bollSeries = [0, 1, 2].map(() => this.main.addLineSeries({ ...line, color: '#64748b', lineStyle: 2 }));
+    // ATR 停損停利：移動停損線＋最新一根的停損／停利價位線
+    this.atrOn = false;
+    this.atrTrailSeries = this.main.addLineSeries({ lineWidth: 1.5, color: '#a78bfa', lineType: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+    this.atrLines = [];
 
     this.panes = panes.map((p) => this._makePane(p));
     this.main.timeScale().subscribeVisibleLogicalRangeChange((r) => { if (r) this.panes.forEach((p) => p.chart.timeScale().setVisibleLogicalRange(r)); });
@@ -305,6 +309,22 @@ export class KChart {
   toggleMA(i) { this.maOn.has(i) ? this.maOn.delete(i) : this.maOn.add(i); this.render(true); return [...this.maOn]; }
   setParams(p) { this.p = p; this.render(true); }
   toggleBoll() { this.bollOn = !this.bollOn; this.render(true); }
+  toggleATR(on = !this.atrOn) { this.atrOn = on; this.render(true); return on; }
+  _drawATR(bars) {
+    this.atrLines.forEach((l) => this.candle.removePriceLine(l)); this.atrLines = [];
+    this.atrValues = null;
+    if (!this.atrOn || bars.length < this.p.atr.n + 1) { this.atrTrailSeries.setData([]); this.atrTrailSeries.setMarkers([]); return; }
+    const { n, sl, tp, trail, look } = this.p.atr;
+    const A = atr(bars, n), T = atrTrail(bars, A, trail, look);
+    this.atrValues = { A: new Map(bars.map((b, i) => [b.time, A[i]])), T: new Map(bars.map((b, i) => [b.time, T.line[i]])) };
+    this.atrTrailSeries.setData(bars.map((b, i) => (T.line[i] == null ? { time: b.time } : { time: b.time, value: T.line[i] })));
+    this.atrTrailSeries.setMarkers(T.exits.slice(-30).map(({ i }) => ({ time: bars[i].time, position: 'aboveBar', color: '#a78bfa', shape: 'arrowDown', text: '跌破' })));
+    const last = bars.at(-1), a = A.at(-1);
+    const add = (price, color, title, style = 2) => this.atrLines.push(this.candle.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }));
+    add(last.close + tp * a, this.UP, `停利 +${tp}ATR`);
+    add(last.close - sl * a, this.DN, `停損 −${sl}ATR`);
+    if (T.line.at(-1) != null) add(T.line.at(-1), '#a78bfa', '移動停損', 1);
+  }
 
   render(keepRange = false) {
     const range = keepRange ? this.main.timeScale().getVisibleLogicalRange() : null;
@@ -325,6 +345,7 @@ export class KChart {
     });
     const bb = boll(closes, this.p.boll.n, this.p.boll.k);
     ['upper', 'mid', 'lower'].forEach((k, i) => this.bollSeries[i].setData(this.bollOn ? pts(bb[k]) : []));
+    this._drawATR(bars);
     this.panes.forEach((p) => { p.anchor.setData(this.times.map((time) => ({ time }))); this._renderPane(p); });
     if (range) this.main.timeScale().setVisibleLogicalRange(range);
     else {
@@ -509,6 +530,11 @@ export class KChart {
         <span>低<b class="${c}">${fmtNum(b.low)}</b></span><span>收<b class="${c}">${fmtNum(b.close)}</b></span>
         <span class="${c}">${b.change > 0 ? '+' : ''}${fmtNum(b.change)} (${pct.toFixed(2)}%)</span>
         <span>${this.volLabel === '億' ? '值' : '量'} ${fmtVol((b.volume || 0) / this.volDiv)}${this.volLabel}</span>${ma}`;
+      const av = this.atrValues?.A.get(t);
+      if (av != null) {
+        const { n, sl, tp } = this.p.atr, tv = this.atrValues.T.get(t);
+        this.legendEl.innerHTML += `<div class="atr-legend"><span>ATR${n} <b>${fmtNum(av)}</b> <small class="muted">(${(av / b.close * 100).toFixed(1)}%)</small></span><span>停損 <b class="down">${fmtNum(b.close - sl * av)}</b></span><span>停利 <b class="up">${fmtNum(b.close + tp * av)}</b></span>${tv != null ? `<span style="color:#a78bfa">移動停損 <b>${fmtNum(tv)}</b></span>` : ''}<small class="muted">以當日收盤進場估算，報酬風險比 ${(tp / sl).toFixed(1)}</small></div>`;
+      }
       const evs = this.evOn ? this.evByTime.get(t) : null;
       if (evs?.length) this.legendEl.innerHTML += `<div class="ev-legend">${evs.map((e) => `<span class="kind ${(EV_MARK[e.kind] || EV_MARK.other)[2]}">${(EV_MARK[e.kind] || EV_MARK.other)[3]}</span> ${esc(md(e.date))} ${esc(e.title)}${e.detail ? ` <small class="muted">${esc(e.detail)}</small>` : ''}`).join('<br>')}</div>`;
     }

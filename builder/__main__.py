@@ -2,6 +2,7 @@
 
 python -m builder update --days 5        抓最近 5 個交易日（每日排程用）
 python -m builder update --days 250      第一次：回補約一年
+python -m builder update --days 2 --quick 盤後第一段（15:50）：只抓行情、法人等每日資料
 python -m builder export --out site      匯出網站 JSON 到 site/data
 python -m builder all --days 5 --out site
 python -m builder us --days 5 --out out   美股（在私人儲存庫的 workflow 執行，需要 MASSIVE_API_KEY）
@@ -22,6 +23,7 @@ def main():
     p.add_argument("--days", type=int, default=5)
     p.add_argument("--tdcc-seconds", type=int, default=TDCC_BACKFILL_SECONDS)
     p.add_argument("--out", type=Path, default=SITE_DIR)
+    p.add_argument("--quick", action="store_true", help="快速模式：只抓當天行情與法人等每日資料，略過月營收、財報、集保等")
     p.add_argument("--max-minutes", type=int, default=None, help="抓資料最多花幾分鐘，時間到就停，下次接續")
     a = p.parse_args()
 
@@ -37,7 +39,7 @@ def main():
 
     errs = []
     if a.cmd in ("update", "all"):
-        errs = update.run(a.days, a.tdcc_seconds, a.max_minutes)
+        errs = update.run(a.days, a.tdcc_seconds, a.max_minutes, quick=a.quick)
     if a.cmd in ("export", "all"):
         export.export(a.out)
     db.close()

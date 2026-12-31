@@ -14,7 +14,7 @@ import { DEFAULT_CFG, activeList, compute, holdings } from './portfolio.js';
 const $ = (s, el = document) => el.querySelector(s);
 let view = $('#view');
 // 網站版本（每次改版時更新）
-export const APP_VERSION = '1.3.3';
+export const APP_VERSION = '1.3.4';
 let cleanup = [];
 const LWC = window.LightweightCharts;
 
@@ -568,6 +568,7 @@ function renderTech(s, body) {
     <div class="toolbar">${segHTML('period', [['D', '日K'], ['W', '週K'], ['M', '月K']], 'D')}
       ${maButtons(getParams(store), store.get('maOn', [0, 1, 2, 3]), 'ma-tog')}<button class="btn ghost prm-btn" id="ma-prm" aria-label="技術指標參數">⚙ 參數</button>
       <button class="btn tog ${store.get('cyq', true) ? 'on' : ''}" id="cyq-tog" aria-pressed="${store.get('cyq', true)}">籌碼分布</button>
+      <button class="btn tog ${store.get('atrOn', false) ? 'on' : ''}" id="atr-tog" aria-pressed="${store.get('atrOn', false)}" title="以 ATR（平均真實波幅）估算停損、停利價位與移動停損線">ATR 停損停利</button>
       <button class="btn tog ${store.get('evMarks', true) ? 'on' : ''}" id="ev-tog" aria-pressed="${store.get('evMarks', true)}" title="${isUS ? '在 K 線上標出配息、財報、增資發行、內部人買賣、預計賣股、解禁等重大訊息' : '在 K 線上標出除權息、法說會、股東會、籌資等重大訊息'}">重大訊息</button>
       <label class="muted small-l">副圖 ${segHTML('pane-n', [['1', '1'], ['2', '2'], ['3', '3']], String(n))}</label></div>
     <div class="legend" id="legend"></div><div class="legend cyq-info" id="cyq-info"></div><div class="chart chart-main" id="main-chart"></div>
@@ -581,6 +582,8 @@ function renderTech(s, body) {
   chart.setRows(s._rows);
   chart.toggleCYQ(store.get('cyq', true));
   $('#cyq-tog').onclick = (e) => { const on = chart.toggleCYQ(); store.set('cyq', on); e.currentTarget.classList.toggle('on', on); e.currentTarget.setAttribute('aria-pressed', on); };
+  chart.toggleATR(store.get('atrOn', false));
+  $('#atr-tog').onclick = (e) => { const on = chart.toggleATR(); store.set('atrOn', on); e.currentTarget.classList.toggle('on', on); e.currentTarget.setAttribute('aria-pressed', on); };
   chart.setEvents(stockEventList(s));
   chart.toggleEvents(store.get('evMarks', true));
   (s._evP || Promise.resolve(null)).then((ev) => chart.setEvents(stockEventList(s, ev)));

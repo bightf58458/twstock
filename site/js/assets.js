@@ -2,6 +2,8 @@
 // 紀錄存在 store 的 'pfTx'（逐筆合併同步），設定存在 'pfCfg'，比較標的存在 'pfBench'。
 import { load, loadStock, loadUS } from './data.js';
 import { chartOptions } from './chart.js';
+import { atr } from './indicators.js';
+import { getParams } from './params.js';
 import { cls, esc, fmtNum, fmtPrice, md, ymd } from './format.js';
 import { bindSortBar, dragCell, enableReorder, groupOf, reorderSubset, sortBarHTML, sortCodes } from './sortlist.js';
 import { isUS, U } from './market.js';
@@ -506,6 +508,30 @@ function renderHold(body, st) {
   body.onclick = (e) => { if (editing) return; const tr = e.target.closest('tr[data-code]'); if (tr) openDetail(tr.dataset.code, st); };
 }
 
+// ATR 停損停利（以平均成本為進場價；參數與技術分析的「⚙ 參數」共用）
+function atrBlock(r, s) {
+  const rows = s?._rows || [];
+  const P = getParams(ctx.store).atr;
+  if (rows.length < P.n + 1 || !(r.avg > 0)) return '';
+  const a = atr(rows, P.n).at(-1);
+  if (!a) return '';
+  const sl = r.avg - P.sl * a, tp = r.avg + P.tp * a;
+  const qty = r.qty, d = 2;
+  const risk = (sl - r.avg) * qty, gain = (tp - r.avg) * qty;
+  const dist = (px, k) => {
+    if (!r.hasPrice) return '-';
+    const v = Math.abs((px - r.close) / r.close * 100).toFixed(2);
+    if (k === 'sl') return r.close > px ? `再跌 ${v}%` : `<span class="down">已跌破 ${v}%</span>`;
+    return r.close < px ? `再漲 ${v}%` : `<span class="up">已超過 ${v}%</span>`;
+  };
+  const near = r.hasPrice && r.close <= sl ? '<b class="down">已跌破停損</b>' : r.hasPrice && r.close >= tp ? '<b class="up">已達停利</b>' : '';
+  return `<div class="pf-atr"><div class="pf-atr-h"><b>ATR 停損停利</b><small class="muted">ATR${P.n} ${fmtNum(a, d)}（${((a / (r.close || r.avg)) * 100).toFixed(1)}%）・以平均成本 ${fmtNum(r.avg, 2)} 為進場價</small>${near}</div>
+    <div class="q-grid pf-grid"><div><small>停損價（−${P.sl}ATR）</small><b class="down">${fmtNum(sl, 2)}</b><small class="muted">${sMoney(risk)}</small></div>
+    <div><small>停利價（＋${P.tp}ATR）</small><b class="up">${fmtNum(tp, 2)}</b><small class="muted">${sMoney(gain)}</small></div>
+    <div><small>距停損</small><b>${dist(sl, 'sl')}</b></div>
+    <div><small>距停利</small><b>${dist(tp, 'tp')}</b></div></div></div>`;
+}
+
 function openDetail(code, st) {
   const r = st.rows.find((x) => x.code === code);
   const p = st.res.pos[code];
@@ -516,6 +542,7 @@ function openDetail(code, st) {
     ${r ? `<div class="q-grid pf-grid">${cell('持有股數', qtyTxt(r.qty))}${cell('平均成本', fmtNum(r.avg, 2))}${cell('扣除股利後成本', fmtNum(r.divAvg, 2))}${cell('損益兩平價', fmtNum(r.be, 2))}
       ${cell('現價', r.hasPrice ? fmtPrice(r.close) : '<span class="muted">暫無報價</span>')}${cell('市值', money(r.mv))}${cell('未實現損益', sMoney(r.pnl))}${cell('報酬率', sPct(r.pct))}</div>` : '<p class="muted">目前未持有</p>'}
     <div class="kv"><span>已領股利 <b>${money(p?.div || 0)}</b></span><span>已實現損益 ${sMoney(p?.realized || 0)}</span></div>
+    ${r ? atrBlock(r, st.stocks?.[code]) : ''}
     <h4>交易紀錄</h4><div class="pf-log">${txs.map((t) => logRow(t, pnlOf)).join('')}</div>
     <div class="modal-act"><a class="btn" href="#/stock/${esc(code)}">看個股</a><button class="btn" data-t="div">登記股利</button><button class="btn" data-t="sell">賣出</button><button class="btn primary" data-t="buy">買進</button></div>`);
   // 從明細開的表單：儲存或取消後回到這個明細
@@ -697,7 +724,8 @@ function openForm(init, st, opts = {}) {
   const rec = { date: today(), ...init };
   const q = st.q || {};
   let type = rec.type;
-  let unit = isUS || (rec.qty && rec.qty % 1000) ? 'sh' : 'lot';
+  // 台股預設以「股」輸入（可切換成張）
+  let unit = 'sh';
   const box = modal(`<div class="card-h"><h3>${editing ? '修改紀錄' : '記一筆'}</h3><button class="x" data-close aria-label="關閉">✕</button></div>
     ${editing ? '' : `<div class="seg pf-type" id="f-type">${Object.entries(TYPE).map(([k, [n]]) => `<button type="button" data-k="${k}" class="${k === type ? 'on' : ''}">${n}</button>`).join('')}</div>`}
     ${rec.auto ? `<p class="pf-autonote">這筆是依${rec.ex ? ` ${esc(rec.ex)} ` : ''}除權息資料和當時持股<b>自動登記</b>的（日期為除權息日）。${rec.ed ? '你已修改過，之後不會再自動更新。' : '修改後就不會再自動更新；刪除後也不會再自動加回。'}</p>` : ''}
@@ -714,7 +742,7 @@ function openForm(init, st, opts = {}) {
       <label>日期<input type="date" id="f-date" value="${esc(rec.date)}" required></label>
       ${type !== 'cash' ? `<label>股票<input id="f-code" value="${esc(codeVal)}" placeholder="輸入代號或名稱" required autocapitalize="off" spellcheck="false"><small class="muted" id="f-held"></small></label>` : ''}
       ${isTrade ? `<div class="pf-qty"><label>數量${isUS ? '（股）' : ''}<input type="number" id="f-qty" min="${isUS ? '0.00001' : '1'}" step="${isUS ? 'any' : '1'}" inputmode="decimal" required value="${rec.qty ? (unit === 'lot' ? rec.qty / 1000 : rec.qty) : ''}"></label>
-          ${isUS ? '' : `<div class="seg" id="f-unit"><button type="button" data-k="lot" class="${unit === 'lot' ? 'on' : ''}">張</button><button type="button" data-k="sh" class="${unit === 'sh' ? 'on' : ''}">股（零股）</button></div>`}
+          ${isUS ? '' : `<div class="seg" id="f-unit"><button type="button" data-k="lot" class="${unit === 'lot' ? 'on' : ''}">張</button><button type="button" data-k="sh" class="${unit === 'sh' ? 'on' : ''}">股</button></div>`}
           ${type === 'sell' ? '<button type="button" class="btn ghost" id="f-all">全部賣出</button>' : ''}</div>
         <label>成交價<input type="number" id="f-price" min="0" step="0.01" inputmode="decimal" required value="${rec.price ?? ''}"></label>
         ${type === 'sell' && !isUS ? `<label class="chk"><input type="checkbox" id="f-dt" ${rec.dt ? 'checked' : ''}> 當沖（證交稅減半）</label>` : ''}
@@ -811,8 +839,6 @@ function openForm(init, st, opts = {}) {
     $('#f-all', form)?.addEventListener('click', () => {
       const h = held(parseCode(), $('#f-date', form).value);
       if (!h) return;
-      unit = isUS || h % 1000 ? 'sh' : 'lot';
-      form.querySelectorAll('#f-unit button').forEach((b) => b.classList.toggle('on', b.dataset.k === unit));
       $('#f-qty', form).value = unit === 'lot' ? h / 1000 : h;
       recalc();
     });

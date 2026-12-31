@@ -167,3 +167,31 @@ export function aggregate(rows, period) {
   out.forEach((b) => (b.change = b.close - b.prevClose));
   return out;
 }
+
+// ATR（Wilder 平滑）與 ATR 停損停利
+export function atr(bars, n = 14) {
+  const out = new Array(bars.length).fill(null);
+  let a = null, sum = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i], pc = i ? bars[i - 1].close : b.close;
+    const tr = Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc));
+    if (i < n) { sum += tr; if (i === n - 1) out[i] = a = sum / n; }
+    else out[i] = a = (a * (n - 1) + tr) / n;
+  }
+  return out;
+}
+// 移動停損（吊燈式）：近 look 根最高價 − mult×ATR，只上移不下移；收盤跌破就出場，下一根重新起算
+export function atrTrail(bars, A, mult = 3, look = 22) {
+  const out = new Array(bars.length).fill(null), exits = [];
+  let stop = null;
+  for (let i = 0; i < bars.length; i++) {
+    if (A[i] == null) continue;
+    let hh = -Infinity;
+    for (let j = Math.max(0, i - look + 1); j <= i; j++) hh = Math.max(hh, bars[j].high);
+    const raw = hh - mult * A[i];
+    if (stop != null && bars[i].close < stop) { exits.push({ i, price: stop }); stop = null; continue; }
+    stop = stop == null ? raw : Math.max(stop, raw);
+    out[i] = stop;
+  }
+  return { line: out, exits };
+}

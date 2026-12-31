@@ -242,3 +242,12 @@ def test_financials(monkeypatch, tmp_path):
     rows = {r[0]: r for r in s["fin"]["rows"]}
     assert rows["2026Q1"][5] == 22.08 and rows["2026Q2"][5] == 27.25 and rows["2026Q2"][1] == 2404483690 - 1134103440
     assert "2026Q4" not in rows
+
+
+def test_quick_mode_only_daily(tmp_path, monkeypatch):
+    called = []
+    for name in ("update_revenue", "update_events", "update_dividends", "update_financials", "tdcc_latest", "tdcc_backfill"):
+        monkeypatch.setattr(update, name, lambda *a, _n=name, **k: called.append(_n))
+    update.run(days=2, tdcc_seconds=0, quick=True)
+    assert called == []
+    assert db.one("SELECT close FROM daily WHERE code='2330' AND date=?", (D,))["close"] == 2280

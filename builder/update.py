@@ -454,7 +454,7 @@ def prune():
         db.conn().commit()
 
 
-def run(days=5, tdcc_seconds=TDCC_BACKFILL_SECONDS, max_minutes=None):
+def run(days=5, tdcc_seconds=TDCC_BACKFILL_SECONDS, max_minutes=None, quick=False):
     global _DEADLINE
     _DEADLINE = time.time() + max_minutes * 60 if max_minutes else None
     errors.clear()
@@ -462,6 +462,10 @@ def run(days=5, tdcc_seconds=TDCC_BACKFILL_SECONDS, max_minutes=None):
     update_industries()
     update_tags()
     update_days(days)
+    if quick:
+        # 快速模式（盤後第一段）：只抓每日行情類資料，盡快部署；其餘留給之後的排程
+        log.info("快速模式：略過月營收、重大訊息、除權息、財報、集保")
+        return errors
     # 之後各段都先檢查時間；時間不夠就跳過，下次執行再補
     for name, fn in [("月營收", update_revenue), ("重大訊息", update_events), ("除權息", update_dividends),
                      ("財報", update_financials), ("集保最新一週", tdcc_latest)]:

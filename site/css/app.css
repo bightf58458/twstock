@@ -789,3 +789,7 @@ button.card.idx.pick.sel { border-color: var(--accent); box-shadow: 0 0 0 1px va
 .pf-cyc-wrap { overflow-x: auto; margin-bottom: 6px; } .pf-cyc thead th { position: static; }
 .pf-cyc-wrap { flex-shrink: 0; }
 .pf-orig { display: block; font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+.atr-legend { display:flex; flex-wrap:wrap; gap:4px 12px; flex-basis:100%; margin-top:2px; font-size:12px; }
+.pf-atr { margin-top:10px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; }
+.pf-atr-h { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin-bottom:6px; }
+.pf-atr .pf-grid > div small.muted { display:block; margin-top:1px; }
