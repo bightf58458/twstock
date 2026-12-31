@@ -3,7 +3,9 @@ name: 更新資料並部署網站
 on:
   schedule:
     # GitHub 排程使用 UTC，台北時間 = UTC + 8
-    # 第一次 17:40（台北）：收盤行情、三大法人、外資持股、本益比、當沖（約 17:30 前公布完畢）
+    # 盤後第一段 15:50（台北）：快速模式，只抓收盤行情、指數、三大法人（約 14:30～15:30 公布）
+    - cron: "50 7 * * 1-5"
+    # 17:40（台北）：收盤行情、三大法人、外資持股、本益比、當沖（約 17:30 前公布完畢）
     - cron: "40 9 * * 1-5"
     # 第二次 22:40（台北）：融資融券（約 21:30）、借券賣出餘額（約 22:30 完整版）
     - cron: "40 14 * * 1-5"
@@ -58,7 +60,12 @@ jobs:
           fi
 
       - name: 抓取資料
-        run: python -m builder update --days "${{ github.event.inputs.days || '5' }}" --tdcc-seconds "${{ github.event.inputs.tdcc_seconds || '900' }}" --max-minutes 270
+        run: |
+          if [ "${{ github.event.schedule }}" = "50 7 * * 1-5" ]; then
+            python -m builder update --days 2 --quick --max-minutes 30
+          else
+            python -m builder update --days "${{ github.event.inputs.days || '5' }}" --tdcc-seconds "${{ github.event.inputs.tdcc_seconds || '900' }}" --max-minutes 270
+          fi
 
       - name: 保存資料庫到 db 分支
         if: always()
